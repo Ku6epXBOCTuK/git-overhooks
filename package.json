@@ -4,7 +4,9 @@
   "description": "Git hooks manager. Use global and local hooks without fear.",
   "license": "MIT",
   "scripts": {
-    "format": "biome format --write ."
+    "format": "biome format --write .",
+    "format:check": "biome format .",
+    "post-check": "goh comments && pnpm run format:check && just check"
   },
   "devEngines": {
     "packageManager": {

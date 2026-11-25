@@ -4,6 +4,10 @@ install:
 	cargo install --path . --force
 	"{{cargo_bin}}" install
 
+check:
+	cargo clippy --all-targets -- -D warnings
+	cargo test
+
 dev:
 	cargo run -- install -vvvv
 
