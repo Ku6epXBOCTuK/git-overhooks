@@ -1,17 +1,10 @@
-use crate::{comments, error::AppError, git_util::repo_root};
+use crate::{comments, error::AppError, file_set, git_util::repo_root};
 use clap::Args;
 
 #[derive(Args, Debug)]
 pub struct CommentsArgs {
-    #[arg(long, help = "Check every file in the repository except ignored ones")]
-    all: bool,
-
-    #[arg(
-        long,
-        conflicts_with = "all",
-        help = "Check only staged files (the set the pre-commit hook sees)"
-    )]
-    staged: bool,
+    #[command(flatten)]
+    pub(super) files: file_set::FileSetArgs,
 
     #[command(flatten)]
     write: WriteOptions,
@@ -37,11 +30,8 @@ pub const HELP: &str = include_str!("comments_help.txt");
 
 pub fn command_comments(args: &CommentsArgs) -> Result<(), AppError> {
     let root = repo_root()?;
-    if !args.all {
-        return comments::hook(&root);
-    }
-
-    let report = comments::run_all(&root, args.write.write, args.staged, args.write.remove)?;
+    let selection = file_set::collect(&root, args.files.mode())?;
+    let report = comments::run(&root, &selection, args.write.write, args.write.remove)?;
     comments::print_report(&report, args.write.write, args.write.remove);
 
     if report.failed() {

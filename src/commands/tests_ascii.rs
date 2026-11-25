@@ -1,33 +1,16 @@
-use crate::{check, error::AppError, git_util::repo_root, tests_ascii, walk};
+use crate::{error::AppError, file_set, git_util::repo_root, tests_ascii};
 use clap::Args;
 
 #[derive(Args, Debug)]
 pub struct TestsAsciiArgs {
-    #[arg(long, help = "Check every file in the repository except ignored ones")]
-    all: bool,
-
-    #[arg(
-        long,
-        conflicts_with = "all",
-        help = "Check only staged files (the set the pre-commit hook sees)"
-    )]
-    staged: bool,
+    #[command(flatten)]
+    pub(super) files: file_set::FileSetArgs,
 }
 
 pub fn command_tests_ascii(args: &TestsAsciiArgs) -> Result<(), AppError> {
     let root = repo_root()?;
-    if !args.all {
-        return tests_ascii::hook(&root);
-    }
-
-    let mut ignores = check::goh_ignores(&root);
-    let walked = walk::collect(&root, &mut ignores);
-    let (findings, broken, skipped) = tests_ascii::scan(
-        &root,
-        &walked.files,
-        args.staged,
-        walked.skipped_repositories,
-    )?;
+    let selection = file_set::collect(&root, args.files.mode())?;
+    let (findings, broken, skipped) = tests_ascii::scan(&root, &selection)?;
     tests_ascii::print_report(&findings, &broken, &skipped);
 
     if !findings.is_empty() || !broken.is_empty() {
@@ -39,17 +22,25 @@ pub fn command_tests_ascii(args: &TestsAsciiArgs) -> Result<(), AppError> {
 
 #[cfg(test)]
 mod tests {
-    use crate::comments;
+    use crate::{comments, file_set};
+    use std::path::Path;
 
     fn set_app_dir(name: &str) {
         let _ = crate::common::APP_DIR
             .set(std::env::temp_dir().join(format!("{name}-{}", std::process::id())));
     }
 
+    fn selection(root: &Path, files: &[&str]) -> file_set::Selection {
+        file_set::Selection {
+            files: files.iter().map(|file| file.to_string()).collect(),
+            staged: false,
+            skipped: Vec::new(),
+            ignores: crate::check::goh_ignores(root),
+        }
+    }
+
     #[test]
     fn comments_pipeline_still_reports() {
-        // NOTE: a guard that comments::run keeps working through the shared
-        // scan after the refactor to filter_nested.
         let root = std::env::temp_dir().join(format!("goh-comments-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
@@ -57,8 +48,7 @@ mod tests {
 
         set_app_dir("goh-comments-app");
 
-        let files = vec!["a.rs".to_string()];
-        let report = comments::run(&root, &files, false, false, false).unwrap();
+        let report = comments::run(&root, &selection(&root, &["a.rs"]), false, false).unwrap();
         assert_eq!(report.findings.len(), 1);
         assert!(matches!(
             report.findings[0].action,

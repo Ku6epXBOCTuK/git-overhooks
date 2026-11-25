@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use crate::{check, error::AppError, git_util::collect_files};
+use crate::{check, error::AppError, file_set};
 
 pub mod js;
 pub mod rs;
@@ -83,18 +83,12 @@ pub fn print_report(findings: &[Finding], broken: &[String], skipped: &[String])
     }
 }
 
-pub fn scan(
-    root: &Path,
-    files: &[String],
-    staged: bool,
-    skipped: Vec<String>,
-) -> Result<ScanResult, AppError> {
-    let ignores = check::goh_ignores(root);
+pub fn scan(root: &Path, selection: &file_set::Selection) -> Result<ScanResult, AppError> {
     let (findings, broken, _) = check::scan_files(
         root,
-        files,
-        &ignores,
-        staged,
+        &selection.files,
+        &selection.ignores,
+        selection.staged,
         false,
         |file, _syntax, source| {
             // NOTE: the check never rewrites anything, non-ascii is reported
@@ -103,13 +97,12 @@ pub fn scan(
         },
     )?;
 
-    Ok((findings, broken, skipped))
+    Ok((findings, broken, selection.skipped.clone()))
 }
 
 pub fn hook(root: &Path) -> Result<(), AppError> {
-    let files = collect_files(root, true)?;
-    let (kept, skipped) = check::filter_nested(root, &files);
-    let (findings, broken, skipped) = scan(root, &kept, true, skipped)?;
+    let selection = file_set::collect(root, file_set::Mode::Staged)?;
+    let (findings, broken, skipped) = scan(root, &selection)?;
     print_report(&findings, &broken, &skipped);
 
     if !findings.is_empty() || !broken.is_empty() {
@@ -205,6 +198,15 @@ mod tests {
         root
     }
 
+    fn selection(root: &Path, files: &[&str]) -> file_set::Selection {
+        file_set::Selection {
+            files: files.iter().map(|file| file.to_string()).collect(),
+            staged: false,
+            skipped: Vec::new(),
+            ignores: check::goh_ignores(root),
+        }
+    }
+
     #[test]
     fn message_names_the_kind() {
         let title = Finding {
@@ -243,12 +245,8 @@ mod tests {
 
         set_app_dir("goh-tests-ascii-app");
 
-        let files = vec![
-            "a.test.ts".to_string(),
-            "b.rs".to_string(),
-            "c.md".to_string(),
-        ];
-        let (findings, _, _) = scan(&root, &files, false, Vec::new()).unwrap();
+        let selected = selection(&root, &["a.test.ts", "b.rs", "c.md"]);
+        let (findings, _, _) = scan(&root, &selected).unwrap();
         let mut names: Vec<&str> = findings
             .iter()
             .map(|finding| finding.file.as_str())
@@ -270,12 +268,8 @@ mod tests {
 
         set_app_dir("goh-broken-app");
 
-        let files = vec![
-            "a.test.ts".to_string(),
-            "video.ts".to_string(),
-            "ok.test.ts".to_string(),
-        ];
-        let (findings, broken, _) = scan(&root, &files, false, Vec::new()).unwrap();
+        let selected = selection(&root, &["a.test.ts", "video.ts", "ok.test.ts"]);
+        let (findings, broken, _) = scan(&root, &selected).unwrap();
         assert!(findings.is_empty());
         assert_eq!(broken, vec!["a.test.ts".to_string()]);
 

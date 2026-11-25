@@ -6,7 +6,7 @@ pub mod strings;
 
 use std::path::Path;
 
-use crate::{check, error::AppError, git_util, ignore::Ignores};
+use crate::{check, error::AppError, file_set};
 
 use config::CommentConfig;
 use parser::{CommentKind, Syntax};
@@ -134,24 +134,17 @@ pub fn load_config(root: &Path) -> Result<CommentConfig, AppError> {
 
 pub fn run(
     root: &Path,
-    files: &[String],
+    selection: &file_set::Selection,
     write: bool,
-    staged: bool,
     remove: bool,
 ) -> Result<Report, AppError> {
     let config = load_config(root)?;
-    let ignores = check::goh_ignores(root);
-    let (kept, skipped) = check::filter_nested(root, files);
-
-    let mut report = run_with(root, &kept, &config, &ignores, write, staged, remove)?;
-    report.skipped_repositories = skipped;
-
-    Ok(report)
+    run_with(root, selection, &config, write, remove)
 }
 
 pub fn hook(root: &Path) -> Result<(), AppError> {
-    let files = git_util::collect_files(root, true)?;
-    let report = run(root, &files, false, true, false)?;
+    let selection = file_set::collect(root, file_set::Mode::Staged)?;
+    let report = run(root, &selection, false, false)?;
     print_report(&report, false, false);
     if report.failed() {
         return Err(AppError::HookFailed(1));
@@ -159,39 +152,18 @@ pub fn hook(root: &Path) -> Result<(), AppError> {
     Ok(())
 }
 
-pub fn run_all(root: &Path, write: bool, staged: bool, remove: bool) -> Result<Report, AppError> {
-    let config = load_config(root)?;
-    let mut ignores = check::goh_ignores(root);
-    let walked = crate::walk::collect(root, &mut ignores);
-
-    let mut report = run_with(
-        root,
-        &walked.files,
-        &config,
-        &ignores,
-        write,
-        staged,
-        remove,
-    )?;
-    report.skipped_repositories = walked.skipped_repositories;
-
-    Ok(report)
-}
-
 fn run_with(
     root: &Path,
-    files: &[String],
+    selection: &file_set::Selection,
     config: &CommentConfig,
-    ignores: &Ignores,
     write: bool,
-    staged: bool,
     remove: bool,
 ) -> Result<Report, AppError> {
     let (findings, broken_encoding, changed_files) = check::scan_files(
         root,
-        files,
-        ignores,
-        staged,
+        &selection.files,
+        &selection.ignores,
+        selection.staged,
         write,
         |file, syntax, source| process_source(source, file, syntax, config, remove),
     )?;
@@ -205,7 +177,7 @@ fn run_with(
             .iter()
             .map(|keyword| keyword.canonical.clone())
             .collect(),
-        skipped_repositories: Vec::new(),
+        skipped_repositories: selection.skipped.clone(),
     })
 }
 
@@ -325,6 +297,15 @@ mod tests {
         parser::syntax_for(Path::new("a.rs")).unwrap()
     }
 
+    fn selection(root: &Path, file: &str, staged: bool) -> file_set::Selection {
+        file_set::Selection {
+            files: vec![file.to_string()],
+            staged,
+            skipped: Vec::new(),
+            ignores: check::goh_ignores(root),
+        }
+    }
+
     fn run_rust(source: &str, remove: bool) -> (Option<String>, Vec<Finding>) {
         process_source(
             source,
@@ -350,8 +331,8 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("broken.rs"), b"// \xe2\xe2\xe2\n").unwrap();
 
-        let files = vec!["broken.rs".to_string()];
-        let report = comments::run(&root, &files, false, false, false).unwrap();
+        let report =
+            comments::run(&root, &selection(&root, "broken.rs", false), false, false).unwrap();
         assert_eq!(report.broken_encoding, vec!["broken.rs".to_string()]);
         assert!(report.failed());
 
@@ -581,8 +562,7 @@ mod tests {
         // NOTE: run() with staged=true must report the staged comment, not the worktree
         // NOTE. The NOTE comment is not even listed, and the staged "just a
         // comment" would be reported as removed.
-        let files = vec!["foo.rs".to_string()];
-        let report = comments::run(&root, &files, false, true, false).unwrap();
+        let report = comments::run(&root, &selection(&root, "foo.rs", true), false, false).unwrap();
         assert_eq!(report.findings.len(), 1);
         assert_eq!(report.findings[0].action, Action::NoKeyword);
         assert!(report.findings[0].keyword.is_none());
@@ -750,5 +730,22 @@ mod tests {
         let (_, findings) = run_rust(source, false);
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].action, Action::NoKeyword);
+    }
+
+    #[test]
+    fn write_mode_rewrites_worktree_files() {
+        let root = std::env::temp_dir().join(format!("goh-comments-write-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("a.rs");
+        std::fs::write(&file, "// NOTE: one\n// two\n// three\n// four\n").unwrap();
+
+        let report = comments::run(&root, &selection(&root, "a.rs", false), true, false).unwrap();
+        assert_eq!(report.changed_files, 1);
+        assert_eq!(report.findings.len(), 1);
+        let written = std::fs::read_to_string(&file).unwrap();
+        assert!(written.contains("// NOTE: [cut] one"), "{written}");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
