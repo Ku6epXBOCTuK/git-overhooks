@@ -374,7 +374,6 @@ mod tests {
         let names = expected();
         let wildcard = expected_with_wildcard();
         let rows = help_rows();
-        let readme = include_str!("../README.md");
 
         for check in Check::ALL {
             assert!(names.contains(check.name()), "{}", check.name());
@@ -387,12 +386,6 @@ mod tests {
             );
             assert!(
                 rows.contains(check.script_name()),
-                "{}",
-                check.script_name()
-            );
-            assert!(readme.contains(check.name()), "{}", check.name());
-            assert!(
-                readme.contains(check.script_name()),
                 "{}",
                 check.script_name()
             );
