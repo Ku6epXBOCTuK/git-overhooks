@@ -62,7 +62,7 @@ fn describe(finding: &Finding) -> String {
 pub fn print_report(findings: &[Finding], broken: &[String], skipped: &[String]) {
     let issues = findings.len() + broken.len();
     if issues == 0 {
-        println!("[goh] tests-ascii: ok");
+        println!("[goh] ascii: ok");
     } else {
         for finding in findings {
             println!(
@@ -238,12 +238,12 @@ mod tests {
     fn dispatch_is_wired_to_comments_pipeline() {
         // NOTE: the real pipeline is exercised through scan_files, the same
         // path the pre-commit hook takes.
-        let root = repo("goh-tests-ascii");
+        let root = repo("goh-ascii");
         fs::write(root.join("a.test.ts"), "it(\"тест\");\n").unwrap();
         fs::write(root.join("b.rs"), "#[test]\nfn проверка() {}\n").unwrap();
         fs::write(root.join("c.md"), "it(\"тест\");\n").unwrap();
 
-        set_app_dir("goh-tests-ascii-app");
+        set_app_dir("goh-ascii-app");
 
         let selected = selection(&root, &["a.test.ts", "b.rs", "c.md"]);
         let (findings, _, _) = scan(&root, &selected).unwrap();

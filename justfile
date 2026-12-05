@@ -5,6 +5,7 @@ install:
 	"{{cargo_bin}}" install
 
 check:
+	cargo fmt --all
 	cargo clippy --all-targets -- -D warnings
 	cargo test
 

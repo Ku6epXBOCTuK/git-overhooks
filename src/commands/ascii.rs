@@ -1,17 +1,17 @@
-use crate::{error::AppError, file_set, git_util::repo_root, tests_ascii};
+use crate::{ascii, error::AppError, file_set, git_util::repo_root};
 use clap::Args;
 
 #[derive(Args, Debug)]
-pub struct TestsAsciiArgs {
+pub struct AsciiArgs {
     #[command(flatten)]
     pub(super) files: file_set::FileSetArgs,
 }
 
-pub fn command_tests_ascii(args: &TestsAsciiArgs) -> Result<(), AppError> {
+pub fn command_ascii(args: &AsciiArgs) -> Result<(), AppError> {
     let root = repo_root()?;
     let selection = file_set::collect(&root, args.files.mode())?;
-    let (findings, broken, skipped) = tests_ascii::scan(&root, &selection)?;
-    tests_ascii::print_report(&findings, &broken, &skipped);
+    let (findings, broken, skipped) = ascii::scan(&root, &selection)?;
+    ascii::print_report(&findings, &broken, &skipped);
 
     if !findings.is_empty() || !broken.is_empty() {
         return Err(AppError::HookFailed(1));

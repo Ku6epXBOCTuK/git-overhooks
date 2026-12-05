@@ -76,4 +76,4 @@ SETTINGS
 
 EXIT CODE
    0  no problems found
-   1  problems found, the hook 01-comments.sh fails the commit
+   1  problems found, the hook {{comments-script}} fails the commit

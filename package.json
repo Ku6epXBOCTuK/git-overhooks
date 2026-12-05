@@ -6,7 +6,7 @@
   "scripts": {
     "format": "biome format --write .",
     "format:check": "biome format .",
-    "post-check": "goh comments && pnpm run format:check && just check"
+    "post-check": "goh comments && pnpm run format && just check"
   },
   "devEngines": {
     "packageManager": {

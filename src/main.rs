@@ -10,6 +10,7 @@ use tracing::info;
 use tracing::level_filters::LevelFilter;
 use tracing_subscriber::fmt::time::ChronoLocal;
 
+mod ascii;
 mod check;
 mod commands;
 mod comments;
@@ -20,7 +21,6 @@ mod format;
 mod git_util;
 mod hooks;
 mod ignore;
-mod tests_ascii;
 mod walk;
 
 fn setup() -> Result<(), AppError> {

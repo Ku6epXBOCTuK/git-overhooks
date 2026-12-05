@@ -26,7 +26,13 @@ pub struct WriteOptions {
 }
 
 pub const LONG_ABOUT: &str = "Enforce comment rules: keyword, length, ascii.";
-pub const HELP: &str = include_str!("comments_help.txt");
+
+pub fn help() -> String {
+    include_str!("comments_help.txt").replace(
+        "{{comments-script}}",
+        crate::hooks::Check::Comments.script_name(),
+    )
+}
 
 pub fn command_comments(args: &CommentsArgs) -> Result<(), AppError> {
     let root = repo_root()?;

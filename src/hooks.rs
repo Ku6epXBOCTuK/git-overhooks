@@ -7,62 +7,125 @@ use crate::{comments::config, error::AppError, git_util};
 
 pub const WILDCARD: &str = "*";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Check {
-    Format,
-    Comments,
-    TestsAscii,
+macro_rules! checks {
+    ($($variant:ident {
+        name: $name:literal,
+        script: $script:literal,
+        hook: $hook:literal,
+        description: $description:literal,
+        run: $run:path,
+    }),+ $(,)?) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum Check {
+            $( $variant ),+
+        }
+
+        impl Check {
+            pub const COUNT: usize = [$( stringify!($variant) ),+].len();
+            pub const ALL: [Self; Self::COUNT] = [$( Self::$variant ),+];
+
+            pub const fn name(self) -> &'static str {
+                match self {
+                    $( Self::$variant => $name ),+
+                }
+            }
+
+            pub const fn script_name(self) -> &'static str {
+                match self {
+                    $( Self::$variant => $script ),+
+                }
+            }
+
+            pub const fn hook_name(self) -> &'static str {
+                match self {
+                    $( Self::$variant => $hook ),+
+                }
+            }
+
+            pub const fn description(self) -> &'static str {
+                match self {
+                    $( Self::$variant => $description ),+
+                }
+            }
+
+            pub fn run(self, root: &Path) -> Result<(), AppError> {
+                match self {
+                    $( Self::$variant => $run(root) ),+
+                }
+            }
+
+            pub fn parse(name: &str) -> Option<Self> {
+                let name = name.trim().to_ascii_lowercase();
+                Self::ALL
+                    .into_iter()
+                    .find(|check| check.name() == name.as_str())
+            }
+
+            pub fn from_script(file_name: &str) -> Option<Self> {
+                Self::ALL
+                    .into_iter()
+                    .find(|check| check.script_name() == file_name)
+            }
+        }
+    };
 }
 
-impl Check {
-    pub const ALL: [Self; 3] = [Self::Format, Self::Comments, Self::TestsAscii];
+checks! {
+    Format {
+        name: "format",
+        script: "00-format.sh",
+        hook: "pre-commit",
+        description: "the formatter",
+        run: crate::format::hook,
+    },
+    Comments {
+        name: "comments",
+        script: "01-comments.sh",
+        hook: "pre-commit",
+        description: "comment rules",
+        run: crate::comments::hook,
+    },
+    Ascii {
+        name: "ascii",
+        script: "02-ascii.sh",
+        hook: "pre-commit",
+        description: "ascii test names and messages",
+        run: crate::ascii::hook,
+    },
+}
 
-    pub const fn hook_name(self) -> &'static str {
-        match self {
-            Self::Format | Self::Comments | Self::TestsAscii => "pre-commit",
-        }
-    }
+pub fn expected() -> String {
+    Check::ALL
+        .iter()
+        .map(|check| check.name())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
 
-    pub fn run(self, root: &Path) -> Result<(), AppError> {
-        match self {
-            Self::Format => crate::format::hook(root),
-            Self::Comments => crate::comments::hook(root),
-            Self::TestsAscii => crate::tests_ascii::hook(root),
-        }
-    }
+pub fn expected_with_wildcard() -> String {
+    format!("{} or {}", expected(), WILDCARD)
+}
 
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Format => "format",
-            Self::Comments => "comments",
-            Self::TestsAscii => "tests-ascii",
-        }
-    }
+pub fn help_rows() -> String {
+    let width = Check::ALL
+        .iter()
+        .map(|check| check.name().len())
+        .max()
+        .unwrap_or(0)
+        + 2;
 
-    pub const fn script_name(self) -> &'static str {
-        match self {
-            Self::Format => "00-format.sh",
-            Self::Comments => "01-comments.sh",
-            Self::TestsAscii => "02-tests-ascii.sh",
-        }
-    }
-
-    /// NOTE: `ascii` is accepted because the command reads better, while the
-    /// canonical name stays in step with the subcommand it disables.
-    pub fn parse(name: &str) -> Option<Self> {
-        match name.trim().to_ascii_lowercase().as_str() {
-            "format" => Some(Self::Format),
-            "comments" => Some(Self::Comments),
-            "tests-ascii" | "ascii" => Some(Self::TestsAscii),
-            _ => None,
-        }
-    }
-
-    pub fn from_script(file_name: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|check| check.script_name() == file_name)
-    }
+    Check::ALL
+        .iter()
+        .map(|check| {
+            format!(
+                "  {:<width$}{}, {}",
+                check.name(),
+                check.description(),
+                check.script_name()
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 #[derive(Debug, Default, Clone, Deserialize)]
@@ -144,7 +207,8 @@ fn validate(checks: Vec<String>, section: &str, path: &Path) -> Result<Vec<Strin
             return Err(AppError::Config {
                 path: path.display().to_string(),
                 message: format!(
-                    "unknown check {item:?} in {section}: expected format, comments, tests-ascii or *"
+                    "unknown check {item:?} in {section}: expected {}",
+                    expected_with_wildcard()
                 ),
             });
         }
@@ -287,8 +351,7 @@ mod tests {
 
     #[test]
     fn check_names_round_trip() {
-        assert_eq!(Check::parse("ascii"), Some(Check::TestsAscii));
-        assert_eq!(Check::parse("tests-ascii"), Some(Check::TestsAscii));
+        assert_eq!(Check::parse("ascii"), Some(Check::Ascii));
         assert_eq!(Check::parse("Format"), Some(Check::Format));
         assert_eq!(Check::parse("lint"), None);
         assert_eq!(Check::from_script("01-comments.sh"), Some(Check::Comments));
@@ -299,14 +362,50 @@ mod tests {
     fn builtin_names_cover_every_check() {
         let mut names: Vec<&str> = Check::ALL.into_iter().map(Check::script_name).collect();
         names.sort_unstable();
-        assert_eq!(
-            names,
-            ["00-format.sh", "01-comments.sh", "02-tests-ascii.sh"]
-        );
+        assert_eq!(names, ["00-format.sh", "01-comments.sh", "02-ascii.sh"]);
         for check in Check::ALL {
             assert_eq!(check.hook_name(), "pre-commit");
             assert_eq!(Check::from_script(check.script_name()), Some(check));
         }
+    }
+
+    #[test]
+    fn generated_text_mentions_every_check() {
+        let names = expected();
+        let wildcard = expected_with_wildcard();
+        let rows = help_rows();
+        let readme = include_str!("../README.md");
+
+        for check in Check::ALL {
+            assert!(names.contains(check.name()), "{}", check.name());
+            assert!(wildcard.contains(check.name()), "{}", check.name());
+            assert!(rows.contains(check.name()), "{}", check.name());
+            assert!(
+                rows.contains(check.description()),
+                "{}",
+                check.description()
+            );
+            assert!(
+                rows.contains(check.script_name()),
+                "{}",
+                check.script_name()
+            );
+            assert!(readme.contains(check.name()), "{}", check.name());
+            assert!(
+                readme.contains(check.script_name()),
+                "{}",
+                check.script_name()
+            );
+        }
+    }
+
+    #[test]
+    fn table_order_matches_script_order() {
+        let scripts: Vec<&str> = Check::ALL.iter().map(|check| check.script_name()).collect();
+        let mut sorted = scripts.clone();
+        sorted.sort_unstable();
+
+        assert_eq!(scripts, sorted);
     }
 
     #[test]
@@ -330,7 +429,7 @@ mod tests {
         );
         let config = HooksConfig::load(Some(&path), None).unwrap();
 
-        for check in [Check::Format, Check::Comments, Check::TestsAscii] {
+        for check in [Check::Format, Check::Comments, Check::Ascii] {
             assert!(config.is_disabled("github.com/acme/tool", "C:/repos/tool", check));
         }
     }
@@ -365,6 +464,7 @@ mod tests {
         let path = write("goh-hooks-test-7", "[hooks]\ndisabled = [\"lint\"]\n");
         let err = HooksConfig::load(Some(&path), None).unwrap_err();
         assert!(err.to_string().contains("lint"), "{err}");
+        assert!(err.to_string().contains(&expected_with_wildcard()), "{err}");
     }
 
     #[test]

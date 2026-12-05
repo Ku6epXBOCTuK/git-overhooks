@@ -241,7 +241,7 @@ mod tests {
                 "00-a.sh",
                 "00-format.sh",
                 "01-comments.sh",
-                "02-tests-ascii.sh",
+                "02-ascii.sh",
                 "02-z.sh"
             ]
         );

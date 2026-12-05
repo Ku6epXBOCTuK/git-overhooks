@@ -12,7 +12,7 @@ use crate::{
 
 #[derive(Args, Debug)]
 pub struct IgnoreArgs {
-    #[arg(help = "Checks to ignore: format, comments, tests-ascii (default: every check)")]
+    #[arg(help = format!("Checks to ignore: {} (default: every check)", hooks::expected()))]
     pub checks: Vec<String>,
 
     #[arg(long, conflicts_with_all = ["project", "list", "folder"], help = "Repository key or glob, e.g. github.com/acme/* (default: the current repository)")]
@@ -38,7 +38,7 @@ pub struct IgnoreArgs {
 
 #[derive(Args, Debug)]
 pub struct UnignoreArgs {
-    #[arg(help = "Checks to bring back: format, comments, tests-ascii (default: every check)")]
+    #[arg(help = format!("Checks to bring back: {} (default: every check)", hooks::expected()))]
     pub checks: Vec<String>,
 
     #[arg(long, conflicts_with_all = ["project", "folder"], help = "Repository key or glob, e.g. github.com/acme/* (default: the current repository)")]
@@ -132,7 +132,8 @@ fn parse_checks(names: &[String]) -> Result<Vec<Check>, AppError> {
     for name in names {
         let check = Check::parse(name).ok_or_else(|| {
             AppError::Unknown(format!(
-                "unknown check {name:?}: expected format, comments or tests-ascii"
+                "unknown check {name:?}: expected {}",
+                hooks::expected()
             ))
         })?;
         if !checks.contains(&check) {

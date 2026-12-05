@@ -1,20 +1,21 @@
 use crate::{
+    commands::ascii::{AsciiArgs, command_ascii},
     commands::comments::{CommentsArgs, command_comments},
     commands::hook::{HookArgs, command_hook},
     commands::ignore::{IgnoreArgs, UnignoreArgs, command_ignore, command_unignore},
     commands::install::{InstallArgs, command_install},
-    commands::tests_ascii::{TestsAsciiArgs, command_tests_ascii},
     commands::uninstall::{UninstallArgs, command_uninstall},
     error::AppError,
+    hooks,
 };
 use clap::{Parser, Subcommand};
 use clap_verbosity_flag::Verbosity;
 
+mod ascii;
 mod comments;
 mod hook;
 mod ignore;
 mod install;
-mod tests_ascii;
 mod uninstall;
 
 #[derive(Parser, Debug)]
@@ -48,13 +49,13 @@ enum Commands {
     #[command(
         about = "Enforce comment rules (keyword, length, ascii)",
         long_about = comments::LONG_ABOUT,
-        after_long_help = comments::HELP
+        after_long_help = comments::help()
     )]
     Comments(CommentsArgs),
     #[command(
         about = "Check test names and assert messages are ascii-only",
         long_about = "Check test names and assert messages are ascii-only.",
-        after_long_help = r#"WHY
+        after_long_help = format!(r#"WHY
   Non-ascii titles and messages can break when tests run on another machine
   with a different encoding. Everything reported must be ascii in the source.
 
@@ -84,7 +85,7 @@ ASSERT MESSAGES
   and the first literal of panic!() and .expect().
 
 PASSED
-  Escaped unicode (\\uXXXX, \\u{...}) is ascii in the source and passes.
+  Escaped unicode (\\uXXXX, \\u{{...}}) is ascii in the source and passes.
   Strings inside comments or nested calls are not messages and are ignored.
 
 WRITE MODE
@@ -92,13 +93,13 @@ WRITE MODE
 
 EXIT CODE
   0  everything is ascii
-  1  non-ascii found, the hook 02-tests-ascii.sh fails the commit"#
+  1  non-ascii found, the hook {} fails the commit"#, hooks::Check::Ascii.script_name())
     )]
-    TestsAscii(TestsAsciiArgs),
+    Ascii(AsciiArgs),
     #[command(
         about = "Ignore checks for a repository, wholly or one by one",
         long_about = "Ignore checks for a repository, wholly or one by one.",
-        after_long_help = r#"WHERE THE RULES LIVE
+        after_long_help = format!(r#"WHERE THE RULES LIVE
   global:   ~/.config/goh/goh.toml
   project:  goh.toml (with --project)
   Nothing is written into the ignored repository unless --project is used.
@@ -116,13 +117,10 @@ FOLDERS
   Outside a repository --folder is required, otherwise goh only prints a hint.
 
 CHECKS
-  format       the formatter, 00-format.sh
-  comments     comment rules, 01-comments.sh
-  tests-ascii  ascii test names and messages, 02-tests-ascii.sh
-  ascii        alias for tests-ascii
+{}
   No checks means every check for that repository.
   A skipped check prints a yellow [goh] <check>: ignored line in the hook.
-  Manual runs (goh comments, goh tests-ascii) are never affected: the ignore
+  Manual runs (goh comments, goh ascii) are never affected: the ignore
   only stops the git hook.
 
 EXAMPLES
@@ -131,7 +129,7 @@ EXAMPLES
   goh ignore --folder format              every project under this folder
   goh ignore --repo "github.com/acme/*"   a whole owner, from anywhere
   goh unignore comments                   one check is back
-  goh ignore --list                       show the rules"#
+  goh ignore --list                       show the rules"#, hooks::help_rows())
     )]
     Ignore(IgnoreArgs),
     #[command(
@@ -157,7 +155,7 @@ pub fn run(cli: Cli) -> Result<(), AppError> {
         Commands::Install(args) => command_install(&args),
         Commands::Uninstall(args) => command_uninstall(&args),
         Commands::Comments(args) => command_comments(&args),
-        Commands::TestsAscii(args) => command_tests_ascii(&args),
+        Commands::Ascii(args) => command_ascii(&args),
         Commands::Ignore(args) => command_ignore(&args),
         Commands::Unignore(args) => command_unignore(&args),
         Commands::Hook(args) => command_hook(&args),
@@ -167,6 +165,7 @@ pub fn run(cli: Cli) -> Result<(), AppError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hooks::Check;
     use clap::CommandFactory;
 
     fn comments_help() -> String {
@@ -216,5 +215,32 @@ mod tests {
         assert!(section.contains("@vitest-environment"), "{section}");
         assert!(section.contains("ignores case"), "{section}");
         assert!(help.contains("default []"), "{help}");
+    }
+
+    #[test]
+    fn help_names_come_from_the_check_table() {
+        let mut command = Cli::command();
+
+        let ignore = command
+            .find_subcommand_mut("ignore")
+            .unwrap()
+            .render_long_help()
+            .to_string();
+        for check in Check::ALL {
+            assert!(ignore.contains(check.name()), "{ignore}");
+        }
+
+        let ascii = command
+            .find_subcommand_mut("ascii")
+            .unwrap()
+            .render_long_help()
+            .to_string();
+        assert!(ascii.contains(Check::Ascii.script_name()), "{ascii}");
+
+        let comments = comments_help();
+        assert!(
+            comments.contains(Check::Comments.script_name()),
+            "{comments}"
+        );
     }
 }
