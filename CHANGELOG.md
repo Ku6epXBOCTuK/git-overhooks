@@ -2,6 +2,19 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## [v0.2.0](https://github.com/Ku6epXBOCTuK/git-overhooks/compare/befe3bac3da5099d44a53c6cce81ae0f3bfe64cc..v0.2.0) - 2026-12-05
+#### Features
+- (**hooks**) add fix-perms command and non-executable warning - ([ff76a36](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/ff76a36e6b4f921a6c89e708e109a6f182c9eae4)) - Ku6epXBOCTuK
+- (**hooks**) add core.hookPath diagnostics and restore - ([94175bf](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/94175bf55fea7059b9cbeaab537be97c67116fc6)) - Ku6epXBOCTuK
+- replace hidden hook with manual run - ([90456e6](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/90456e6307b4fb72c06fab3cb15819446f956ced)) - Ku6epXBOCTuK
+#### Bug Fixes
+- (**comments**) clarify doc-comment report hint - ([c1758c1](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/c1758c1d30a6d1cfd6c60eba1733c039288aa07e)) - Ku6epXBOCTuK
+- check staged files by default - ([befe3ba](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/befe3bac3da5099d44a53c6cce81ae0f3bfe64cc)) - Ku6epXBOCTuK
+#### Refactoring
+- rename tests-ascii to ascii and centralize check names - ([5125ce9](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/5125ce97a3f42574758b4e05541de5e8e43de526)) - Ku6epXBOCTuK
+
+- - -
+
 ## [v0.1.0](https://github.com/Ku6epXBOCTuK/git-overhooks/compare/e5c99b3501aee9ca0700902e5c0068a0cc163791..v0.1.0) - 2026-11-22
 #### Features
 - (**comments**) check rust documentation for non-ascii - ([b36088f](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/b36088fe3f87c3b2e1936dea1613bd8312fba839)) - Ku6epXBOCTuK
