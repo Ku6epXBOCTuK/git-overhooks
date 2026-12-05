@@ -18,7 +18,58 @@ permissions:
   contents: write
 
 jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - os: macos-latest
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          ref:
+            ${{ inputs.version && format('v{0}', inputs.version) || github.ref
+            }}
+
+      - name: Install Rust target
+        run: rustup target add ${{ matrix.target }}
+
+      - name: Cache Rust
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Build
+        shell: bash
+        run: cargo build --release --locked --target ${{ matrix.target }} --bin goh
+
+      - name: Package (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: tar -czf "goh-${{ matrix.target }}.tar.gz" -C "target/${{ matrix.target }}/release" goh
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Compress-Archive -Path "target/${{ matrix.target }}/release/goh.exe" -DestinationPath "goh-${{ matrix.target }}.zip"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: goh-${{ matrix.target }}
+          path: goh-${{ matrix.target }}.*
+          if-no-files-found: error
+
   release:
+    needs: build
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -44,10 +95,18 @@ jobs:
           if ($lock -ne $version) { throw "Cargo.lock has $lock, expected $version" }
           "version=$version" >> $env:GITHUB_OUTPUT
 
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: goh-*
+          merge-multiple: true
+          path: artifacts
+
       - name: Create GitHub Release
         shell: pwsh
         run: |
           $version = "${{ steps.version.outputs.version }}"
-          gh release create "v$version" --title "goh $version" --generate-notes
+          $assets = Get-ChildItem -Path artifacts -File | ForEach-Object { $_.FullName }
+          gh release create "v$version" --title "goh $version" --generate-notes $assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
