@@ -2,6 +2,12 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## [v0.3.0](https://github.com/Ku6epXBOCTuK/git-overhooks/compare/a59e7ae70a8c4a322e05c51a7a2bea78e772de26..v0.3.0) - 2026-12-05
+#### Features
+- (**hooks**) add local hook sources and init-repo command - ([a59e7ae](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/a59e7ae70a8c4a322e05c51a7a2bea78e772de26)) - Ku6epXBOCTuK
+
+- - -
+
 ## [v0.2.0](https://github.com/Ku6epXBOCTuK/git-overhooks/compare/befe3bac3da5099d44a53c6cce81ae0f3bfe64cc..v0.2.0) - 2026-12-05
 #### Features
 - (**hooks**) add fix-perms command and non-executable warning - ([ff76a36](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/ff76a36e6b4f921a6c89e708e109a6f182c9eae4)) - Ku6epXBOCTuK
