@@ -75,6 +75,14 @@ pub fn repo_root() -> Result<PathBuf, AppError> {
     Ok(PathBuf::from(text))
 }
 
+pub fn absolute_git_dir(root: &Path) -> Result<PathBuf, AppError> {
+    git(root, &["rev-parse", "--absolute-git-dir"])?
+        .into_iter()
+        .next()
+        .map(PathBuf::from)
+        .ok_or(AppError::GitError)
+}
+
 pub fn read_staged_bytes(root: &Path, file: &str) -> Result<Option<Vec<u8>>, AppError> {
     let output = Command::new("git")
         .args(["show", &format!(":{file}")])

@@ -71,6 +71,15 @@ pub fn collect(root: &Path, mode: Mode) -> Result<Selection, AppError> {
 mod tests {
     use super::*;
 
+    fn commit(root: &Path, args: &[&str]) {
+        let hooks = std::env::temp_dir().join(format!("goh-no-hooks-{}", std::process::id()));
+        std::fs::create_dir_all(&hooks).unwrap();
+        let disable = format!("core.hooksPath={}", hooks.display());
+        let mut git_args = vec!["-c", disable.as_str()];
+        git_args.extend_from_slice(args);
+        git_util::git(root, &git_args).unwrap();
+    }
+
     fn repo(name: &str) -> std::path::PathBuf {
         let root = std::env::temp_dir().join(format!("goh-fileset-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -78,7 +87,7 @@ mod tests {
         git_util::git(&root, &["init", "-q"]).unwrap();
         git_util::git(&root, &["config", "user.email", "test@example.com"]).unwrap();
         git_util::git(&root, &["config", "user.name", "Test"]).unwrap();
-        git_util::git(&root, &["commit", "-q", "--allow-empty", "-m", "init"]).unwrap();
+        commit(&root, &["commit", "-q", "--allow-empty", "-m", "init"]);
         root
     }
 
@@ -88,7 +97,7 @@ mod tests {
         std::fs::write(root.join("modified.rs"), "// NOTE: base\n").unwrap();
         std::fs::write(root.join("ignored.rs"), "// NOTE: ignored\n").unwrap();
         git_util::git(root, &["add", "staged.rs", "modified.rs", ".gitignore"]).unwrap();
-        git_util::git(root, &["commit", "-qm", "base"]).unwrap();
+        commit(root, &["commit", "-qm", "base"]);
         std::fs::write(root.join("staged.rs"), "// NOTE: staged worktree\n").unwrap();
         git_util::git(root, &["add", "staged.rs"]).unwrap();
         std::fs::write(root.join("staged.rs"), "// NOTE: staged then edited\n").unwrap();

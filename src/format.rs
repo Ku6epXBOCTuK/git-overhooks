@@ -235,9 +235,15 @@ mod tests {
     #[test]
     fn diff_bytes_detect_unstaged_changes() {
         let dir = root("goh-format-diff");
+        let hooks =
+            std::env::temp_dir().join(format!("goh-no-hooks-format-{}", std::process::id()));
+        fs::create_dir_all(&hooks).unwrap();
+        let disable = format!("core.hooksPath={}", hooks.display());
         let run = |args: &[&str]| {
             assert!(
                 Command::new("git")
+                    .arg("-c")
+                    .arg(&disable)
                     .args(args)
                     .current_dir(&dir)
                     .status()

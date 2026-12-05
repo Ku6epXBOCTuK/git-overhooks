@@ -35,6 +35,7 @@ goh install                  # install the hooks
 goh uninstall                # remove the hooks and restore the old core.hooksPath
 goh uninstall --remove-files # also remove ~/.config/goh
 goh check                    # check that core.hooksPath points to goh
+goh run pre-commit           # run the hook chain without a commit
 goh comments                 # report comment problems
 goh comments --staged        # check staged files only
 goh ascii                    # check test names and messages for ASCII
@@ -58,6 +59,7 @@ built from the source code, so it stays in sync with the code.
   checks. Text: [`src/commands.rs`](src/commands.rs).
 - `goh install --help`, `goh uninstall --help`, `goh check --help`: install,
   remove, diagnose.
+- `goh run --help`: manual hook run, arguments, available sources.
 - Hook order and the list of built-in checks: [`src/hooks.rs`](src/hooks.rs).
 
 ## Add your own hook

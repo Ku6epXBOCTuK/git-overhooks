@@ -2,9 +2,9 @@ use crate::{
     commands::ascii::{AsciiArgs, command_ascii},
     commands::check::{CheckArgs, command_check},
     commands::comments::{CommentsArgs, command_comments},
-    commands::hook::{HookArgs, command_hook},
     commands::ignore::{IgnoreArgs, UnignoreArgs, command_ignore, command_unignore},
     commands::install::{InstallArgs, command_install},
+    commands::run::{RunArgs, command_run},
     commands::uninstall::{UninstallArgs, command_uninstall},
     error::AppError,
     hooks,
@@ -15,9 +15,9 @@ use clap_verbosity_flag::Verbosity;
 mod ascii;
 mod check;
 mod comments;
-mod hook;
 mod ignore;
 mod install;
+mod run;
 mod uninstall;
 
 #[derive(Parser, Debug)]
@@ -155,10 +155,40 @@ EXAMPLES
     )]
     Check(CheckArgs),
     #[command(
-        about = "Internal: run hook scripts (called by git wrappers)",
-        hide = true
+        about = "Run a hook manually, without a git commit",
+        long_about = "Run the hook steps that git would run, without making a commit.",
+        after_long_help = format!(r#"WHEN TO USE
+  Debug a hook script or check that the hook chain works. The steps, their
+  order, ignore rules and exit codes are the same as in a git hook.
+
+ARGUMENTS
+  Everything after the hook name is passed to each script unchanged. Pass the
+  commit message path for commit-msg, or the remote and url for pre-push. Use
+  '--' before arguments starting with '-', so goh does not read them as its
+  own options.
+
+SOURCES
+  Inside a repository: global scripts, Husky, .git-hooks, native .git/hooks
+  and the built-in checks for pre-commit.
+  Outside a repository: only global scripts from
+  ~/.config/goh/hooks.d/<hook>.d. Built-in checks need a repository.
+
+HOOKS
+  {}
+
+IGNORE
+  goh ignore rules apply to built-in checks, as in a git hook.
+
+EXAMPLES
+  goh run pre-commit
+  goh run pre-commit -vv          # print every step
+  goh run commit-msg .git/COMMIT_EDITMSG
+
+EXIT CODE
+  0     every step passed
+  other the code of the step that failed"#, crate::common::GIT_HOOKS.join(", "))
     )]
-    Hook(HookArgs),
+    Run(RunArgs),
 }
 
 pub fn run(cli: Cli) -> Result<(), AppError> {
@@ -170,7 +200,7 @@ pub fn run(cli: Cli) -> Result<(), AppError> {
         Commands::Ignore(args) => command_ignore(&args),
         Commands::Unignore(args) => command_unignore(&args),
         Commands::Check(args) => command_check(&args),
-        Commands::Hook(args) => command_hook(&args),
+        Commands::Run(args) => command_run(&args),
     }
 }
 
@@ -267,5 +297,50 @@ mod tests {
             comments.contains(Check::Comments.script_name()),
             "{comments}"
         );
+    }
+
+    #[test]
+    fn run_help_describes_manual_execution() {
+        let mut command = Cli::command();
+        let help = command
+            .find_subcommand_mut("run")
+            .unwrap()
+            .render_long_help()
+            .to_string();
+
+        assert!(
+            help.contains("Run the hook steps that git would run"),
+            "{help}"
+        );
+        assert!(help.contains("ARGUMENTS"), "{help}");
+        assert!(help.contains("SOURCES"), "{help}");
+        assert!(help.contains("HOOKS"), "{help}");
+    }
+
+    #[test]
+    fn run_keeps_arguments_after_separator() {
+        let cli = Cli::try_parse_from(["goh", "run", "pre-commit", "--", "-v", "file.sh"]).unwrap();
+
+        match cli.command {
+            Commands::Run(args) => {
+                assert_eq!(args.hook, "pre-commit");
+                assert_eq!(args.args, ["-v", "file.sh"]);
+            }
+            _ => panic!("run must capture the arguments"),
+        }
+    }
+
+    #[test]
+    fn run_help_lists_every_hook() {
+        let mut command = Cli::command();
+        let help = command
+            .find_subcommand_mut("run")
+            .unwrap()
+            .render_long_help()
+            .to_string();
+
+        for hook in crate::common::GIT_HOOKS {
+            assert!(help.contains(hook), "help does not mention [{hook}]");
+        }
     }
 }
