@@ -4,11 +4,13 @@ use crate::{
     commands::comments::{CommentsArgs, command_comments},
     commands::fix_perms::{FixPermsArgs, command_fix_perms},
     commands::ignore::{IgnoreArgs, UnignoreArgs, command_ignore, command_unignore},
+    commands::init_repo::command_init_repo,
     commands::install::{InstallArgs, command_install},
     commands::run::{RunArgs, command_run},
     commands::uninstall::{UninstallArgs, command_uninstall},
     error::AppError,
     hooks,
+    hooks::sources,
 };
 use clap::{Parser, Subcommand};
 use clap_verbosity_flag::Verbosity;
@@ -18,6 +20,7 @@ mod check;
 mod comments;
 mod fix_perms;
 mod ignore;
+mod init_repo;
 mod install;
 mod run;
 mod uninstall;
@@ -50,6 +53,23 @@ enum Commands {
     Install(InstallArgs),
     #[command(about = "Uninstall hooks")]
     Uninstall(UninstallArgs),
+    #[command(
+        about = "Create local hook folders in this repository",
+        long_about = "Create the versioned and unversioned hook folders for this repository.",
+        after_long_help = r#"WHAT IT CREATES
+  <root>/.git-overhooks/<hook>.d        commit scripts here to share them
+  <git-dir>/.git-overhooks/<hook>.d     keep scripts for this checkout only
+  One folder for every Git hook. Existing folders are kept. The git directory
+  is per worktree, so each checkout gets its own unversioned folder.
+
+  The command does not change core.hooksPath. Run `goh install` once for the
+  global hooks.
+
+EXIT CODE
+  0  the folders exist
+  1  git failed or the current folder is not a repository"#
+    )]
+    InitRepo,
     #[command(
         about = "Enforce comment rules (keyword, length, ascii)",
         long_about = comments::LONG_ABOUT,
@@ -161,8 +181,8 @@ EXAMPLES
         long_about = "Recursively add the executable bit to hook scripts on Unix.",
         after_long_help = r#"PATHS
   no PATH:  ~/.config/goh/bin and ~/.config/goh/hooks.d (the scripts goh runs)
-  PATH:     every regular file below PATH, for example .husky, .git-hooks
-            or .git/hooks
+  PATH:     every regular file below PATH, for example .git-overhooks,
+            .husky, .git-hooks or .git/hooks
 
   Symlinks are not followed. Existing read and write bits are kept.
 
@@ -188,10 +208,9 @@ ARGUMENTS
   own options.
 
 SOURCES
-  Inside a repository: global scripts, Husky, .git-hooks, native .git/hooks
-  and the built-in checks for pre-commit.
-  Outside a repository: only global scripts from
-  ~/.config/goh/hooks.d/<hook>.d. Built-in checks need a repository.
+  The following sources run in this order. Missing sources are skipped.
+{}
+  Built-in checks belong to the global source and need a repository.
 
 HOOKS
   {}
@@ -206,7 +225,7 @@ EXAMPLES
 
 EXIT CODE
   0     every step passed
-  other the code of the step that failed"#, crate::common::GIT_HOOKS.join(", "))
+  other the code of the step that failed"#, sources::help_rows(), crate::common::GIT_HOOKS.join(", "))
     )]
     Run(RunArgs),
 }
@@ -215,6 +234,7 @@ pub fn run(cli: Cli) -> Result<(), AppError> {
     match cli.command {
         Commands::Install(args) => command_install(&args),
         Commands::Uninstall(args) => command_uninstall(&args),
+        Commands::InitRepo => command_init_repo(),
         Commands::Comments(args) => command_comments(&args),
         Commands::Ascii(args) => command_ascii(&args),
         Commands::Ignore(args) => command_ignore(&args),
@@ -336,6 +356,22 @@ mod tests {
         assert!(help.contains("ARGUMENTS"), "{help}");
         assert!(help.contains("SOURCES"), "{help}");
         assert!(help.contains("HOOKS"), "{help}");
+        for row in sources::help_rows().lines() {
+            assert!(help.contains(row.trim()), "{help}");
+        }
+    }
+
+    #[test]
+    fn init_repo_help_explains_both_trees() {
+        let mut command = Cli::command();
+        let help = command
+            .find_subcommand_mut("init-repo")
+            .unwrap()
+            .render_long_help()
+            .to_string();
+
+        assert!(help.contains(".git-overhooks"), "{help}");
+        assert!(help.contains("core.hooksPath"), "{help}");
     }
 
     #[test]

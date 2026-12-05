@@ -8,6 +8,7 @@ use std::{
 use crate::error::AppError;
 
 pub const HOOKS_DIR: &str = "hooks.d";
+pub const REPO_HOOKS_DIR: &str = ".git-overhooks";
 pub const BIN_DIR: &str = "bin";
 
 pub const CONFIG_FILE: &str = "goh.toml";

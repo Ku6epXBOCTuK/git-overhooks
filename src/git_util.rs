@@ -83,6 +83,27 @@ pub fn absolute_git_dir(root: &Path) -> Result<PathBuf, AppError> {
         .ok_or(AppError::GitError)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepoPaths {
+    pub root: PathBuf,
+    pub git_dir: PathBuf,
+}
+
+impl RepoPaths {
+    pub fn discover() -> Result<Self, AppError> {
+        Self::discover_optional()?.ok_or(AppError::NotAGitRepository)
+    }
+
+    pub fn discover_optional() -> Result<Option<Self>, AppError> {
+        let Ok(root) = repo_root() else {
+            return Ok(None);
+        };
+        let git_dir = absolute_git_dir(&root)?;
+
+        Ok(Some(Self { root, git_dir }))
+    }
+}
+
 pub fn read_staged_bytes(root: &Path, file: &str) -> Result<Option<Vec<u8>>, AppError> {
     let output = Command::new("git")
         .args(["show", &format!(":{file}")])

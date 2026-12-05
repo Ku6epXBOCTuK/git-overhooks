@@ -6,6 +6,7 @@ use serde::Deserialize;
 use crate::{comments::config, error::AppError, git_util};
 
 pub mod runner;
+pub mod sources;
 
 pub const WILDCARD: &str = "*";
 

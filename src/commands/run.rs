@@ -2,7 +2,7 @@ use clap::Args;
 
 use crate::{
     error::AppError,
-    hooks::runner::{HookPaths, run},
+    hooks::{runner::run, sources::HookPaths},
 };
 
 #[derive(Args, Debug)]

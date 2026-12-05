@@ -34,6 +34,7 @@ The command builds and installs the `goh` binary. It creates the structure in
 goh install                  # install the hooks
 goh uninstall                # remove the hooks and restore the old core.hooksPath
 goh uninstall --remove-files # also remove ~/.config/goh
+goh init-repo                # create local hook folders in this repository
 goh check                    # check that core.hooksPath points to goh
 goh fix-perms                # add exec bits to hook scripts (Unix)
 goh run pre-commit           # run the hook chain without a commit
@@ -65,14 +66,24 @@ built from the source code, so it stays in sync with the code.
 
 ## Add your own hook
 
-Put a POSIX script in the folder for the hook. Example:
-`~/.config/goh/hooks.d/pre-push.d/publish.sh`. Files run in alphabetical order.
-Number prefixes set the order.
+Put a POSIX script in the folder for the hook, for example
+`~/.config/goh/hooks.d/pre-push.d/publish.sh`. Files in one folder run in
+alphabetical order; number prefixes set the order.
+
+The sources run in this order: global, working copy, project, Husky,
+`.git-hooks`, native `.git/hooks`.
+
+- Global: `~/.config/goh/hooks.d/<hook>.d/` — every repository.
+- Working copy: `.git/.git-overhooks/<hook>.d/` — this checkout only.
+- Project: `.git-overhooks/<hook>.d/` — commit scripts here to share them.
+
+Run `goh init-repo` to create the two repository folders. `goh run --help` lists
+all sources with their paths.
 
 On Unix, run `goh fix-perms` after you add a script. To fix scripts in another
-folder, pass that folder, for example `goh fix-perms .husky`. The command keeps
-read and write bits and does not follow symlinks. On Windows, no permission
-change is needed.
+folder, pass that folder, for example `goh fix-perms .git-overhooks`. The
+command keeps read and write bits and does not follow symlinks. On Windows, no
+permission change is needed.
 
 ## Development
 

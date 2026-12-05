@@ -8,36 +8,13 @@ use std::{
 use tracing::{debug, info};
 
 use crate::{
-    common::{HOOKS_DIR, app_dir, warn_user},
+    common::warn_user,
     error::AppError,
-    git_util,
-    hooks::{self, Check, HooksConfig},
+    hooks::{
+        self, Check, HooksConfig,
+        sources::{HookPaths, HookSource},
+    },
 };
-
-#[derive(Debug)]
-pub struct HookPaths {
-    pub global: PathBuf,
-    pub root: Option<PathBuf>,
-    pub native_hooks: Option<PathBuf>,
-}
-
-impl HookPaths {
-    pub fn discover() -> Result<Self, AppError> {
-        let global = app_dir().join(HOOKS_DIR);
-        let root = git_util::repo_root().ok();
-        let native_hooks = root
-            .as_deref()
-            .map(git_util::absolute_git_dir)
-            .transpose()?
-            .map(|dir| dir.join("hooks"));
-
-        Ok(Self {
-            global,
-            root,
-            native_hooks,
-        })
-    }
-}
 
 enum Step {
     Builtin(Check),
@@ -82,7 +59,7 @@ fn file_name(path: &Path) -> String {
 
 /// NOTE: built-ins are keyed by their script names and share the sort order
 /// with user scripts; files with those names are leftovers from old installs.
-fn merge_global(
+fn merge_dir(
     builtins: impl IntoIterator<Item = Check>,
     scripts: impl IntoIterator<Item = PathBuf>,
 ) -> Vec<Step> {
@@ -102,38 +79,24 @@ fn merge_global(
     named.into_iter().map(|(_, step)| step).collect()
 }
 
-/// NOTE: resolution order: global, husky, .git-hooks, native .git/hooks.
 fn collect_steps(paths: &HookPaths, hook: &str) -> Result<Vec<Step>, AppError> {
-    let global_dir = paths.global.join(format!("{hook}.d"));
     let builtins: Vec<Check> = paths.root.as_ref().map_or_else(Vec::new, |_| {
         Check::ALL
             .into_iter()
             .filter(|check| check.hook_name() == hook)
             .collect()
     });
-    let mut steps = merge_global(builtins, list_sorted_files(&global_dir));
 
-    let Some(root) = &paths.root else {
-        return Ok(steps);
-    };
-
-    let husky_direct = root.join(".husky").join(hook);
-    let husky_inner = root.join(".husky").join("_").join(hook);
-    if husky_direct.is_file() {
-        steps.push(Step::Script(husky_direct));
-    } else if husky_inner.is_file() {
-        steps.push(Step::Script(husky_inner));
-    }
-
-    let git_hooks = root.join(".git-hooks").join(hook);
-    if git_hooks.is_file() {
-        steps.push(Step::Script(git_hooks));
-    }
-
-    if let Some(hooks_dir) = &paths.native_hooks {
-        let native = hooks_dir.join(hook);
-        if native.is_file() {
-            steps.push(Step::Script(native));
+    let mut steps = Vec::new();
+    for source in paths.sources(hook) {
+        match source {
+            HookSource::GlobalDir(dir) => {
+                steps.extend(merge_dir(builtins.iter().copied(), list_sorted_files(&dir)));
+            }
+            HookSource::Dir(dir) => {
+                steps.extend(list_sorted_files(&dir).into_iter().map(Step::Script));
+            }
+            HookSource::File(path) => steps.push(Step::Script(path)),
         }
     }
 
@@ -256,6 +219,9 @@ pub fn run(paths: &HookPaths, hook: &str, args: &[String]) -> Result<(), AppErro
 
 #[cfg(test)]
 mod tests {
+    use crate::common::REPO_HOOKS_DIR;
+    use crate::hooks::sources::hook_dir;
+
     use super::*;
 
     struct Fixture {
@@ -275,6 +241,8 @@ mod tests {
             Self {
                 paths: HookPaths {
                     global,
+                    local: None,
+                    project: None,
                     root: None,
                     native_hooks: None,
                 },
@@ -285,7 +253,7 @@ mod tests {
         }
 
         fn global_dir(&self) -> PathBuf {
-            self.paths.global.join(format!("{}.d", self.hook))
+            hook_dir(&self.paths.global, &self.hook)
         }
 
         fn script(&self, dir: &Path, name: &str, label: &str) {
@@ -345,19 +313,34 @@ mod tests {
         let mut fixture = Fixture::new("sources", "pre-push");
         fixture.global_script("00-global.sh", "global");
         let root = fixture.base.join("worktree");
+        let local = fixture.base.join("local").join(REPO_HOOKS_DIR);
+        let project = root.join(REPO_HOOKS_DIR);
         let native = fixture.base.join("git-hooks");
-        for dir in [root.join(".husky"), root.join(".git-hooks"), native.clone()] {
-            fs::create_dir_all(&dir).unwrap();
+        for dir in [
+            hook_dir(&local, "pre-push"),
+            hook_dir(&project, "pre-push"),
+            root.join(".husky"),
+            root.join(".git-hooks"),
+            native.clone(),
+        ] {
+            fs::create_dir_all(dir).unwrap();
         }
+        fixture.script(&hook_dir(&local, "pre-push"), "00-local.sh", "local");
+        fixture.script(&hook_dir(&project, "pre-push"), "00-project.sh", "project");
         fixture.script(&root.join(".husky"), "pre-push", "husky");
         fixture.script(&root.join(".git-hooks"), "pre-push", "git-hooks");
         fixture.script(&native, "pre-push", "native");
+        fixture.paths.local = Some(local);
+        fixture.paths.project = Some(project);
         fixture.paths.root = Some(root);
         fixture.paths.native_hooks = Some(native);
 
         let result = run(&fixture.paths, "pre-push", &[]);
 
         assert!(result.is_ok(), "{result:?}");
-        assert_eq!(fixture.output(), "global:\nhusky:\ngit-hooks:\nnative:\n");
+        assert_eq!(
+            fixture.output(),
+            "global:\nlocal:\nproject:\nhusky:\ngit-hooks:\nnative:\n"
+        );
     }
 }
