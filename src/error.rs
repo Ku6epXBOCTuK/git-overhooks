@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::process::{ExitCode, Termination};
 use thiserror::Error;
 
@@ -21,6 +22,22 @@ pub enum AppError {
     #[error("Git error")]
     GitError,
 
+    #[error("Git config error: {detail}")]
+    GitConfig { detail: String },
+
+    #[error("core.hooksPath is not set; run `goh install`")]
+    HooksPathMissing,
+
+    #[error(
+        "core.hooksPath is set to {}, expected {}; run `goh install --force`",
+        current.display(),
+        expected.display()
+    )]
+    HooksPathDrift { current: PathBuf, expected: PathBuf },
+
+    #[error("Hooks directory is missing: {}", .0.display())]
+    HooksPathBinMissing(PathBuf),
+
     #[error("sh interpreter not found (install Git for Windows)")]
     ShNotFound,
 
@@ -36,6 +53,7 @@ pub(crate) enum AppExitCode {
     #[allow(dead_code)]
     Success = 0,
     UnknownError = 1,
+    HooksPathDrift = 2,
     HomeNotFound = 10,
     GitError,
 }
@@ -47,8 +65,14 @@ impl From<AppError> for AppExitCode {
             | AppError::Unknown(_)
             | AppError::InvalidArgument(_)
             | AppError::HookFailed(_)
+            | AppError::HooksPathBinMissing(_)
             | AppError::Config { .. } => AppExitCode::UnknownError,
-            AppError::GitError | AppError::ShNotFound => AppExitCode::GitError,
+            AppError::HooksPathMissing | AppError::HooksPathDrift { .. } => {
+                AppExitCode::HooksPathDrift
+            }
+            AppError::GitError | AppError::GitConfig { .. } | AppError::ShNotFound => {
+                AppExitCode::GitError
+            }
             AppError::HomeNotFound | AppError::InternalError => AppExitCode::HomeNotFound,
         }
     }
@@ -68,12 +92,22 @@ impl From<AppError> for ExitCode {
 
 pub struct Exit(pub Result<(), AppError>);
 
+impl From<Result<(), AppError>> for Exit {
+    fn from(result: Result<(), AppError>) -> Self {
+        Self(result)
+    }
+}
+
 impl Termination for Exit {
     fn report(self) -> ExitCode {
         match self.0 {
             Ok(()) => ExitCode::SUCCESS,
             Err(AppError::HookFailed(code)) => {
                 ExitCode::from(u8::try_from(code.clamp(0, 255)).unwrap_or(0))
+            }
+            Err(err @ (AppError::HooksPathMissing | AppError::HooksPathDrift { .. })) => {
+                eprintln!("{err}");
+                ExitCode::from(AppExitCode::HooksPathDrift)
             }
             Err(err) => {
                 eprintln!("Error: {err}");

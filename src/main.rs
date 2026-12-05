@@ -20,6 +20,7 @@ mod file_set;
 mod format;
 mod git_util;
 mod hooks;
+mod hooks_path;
 mod ignore;
 mod walk;
 
@@ -58,5 +59,5 @@ fn main() -> Exit {
         return Exit(Err(err));
     }
 
-    Exit(run(cli))
+    run(cli).into()
 }

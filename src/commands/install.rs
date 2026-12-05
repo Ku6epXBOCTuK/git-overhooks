@@ -1,13 +1,13 @@
 use std::{
     env, fs,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 use crate::{
     common::{BIN_DIR, GIT_HOOKS, HOOKS_DIR, app_dir, use_dir, warn_user},
     error::AppError,
     hooks::Check,
+    hooks_path::{self, HooksPathStatus},
 };
 use clap::Args;
 use tracing::{info, warn};
@@ -119,25 +119,6 @@ fn warn_if_path_mismatch(self_path: &Path) {
     }
 }
 
-fn get_git_global_hook_path() -> Result<Option<String>, AppError> {
-    let output = Command::new("git")
-        .args(["config", "--global", "--get", "core.hooksPath"])
-        .output()
-        .map_err(|_| AppError::GitError)?;
-
-    if !output.status.success() {
-        return Ok(None);
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stdout = stdout.trim();
-    if stdout.is_empty() {
-        Ok(None)
-    } else {
-        Ok(Some(stdout.to_string()))
-    }
-}
-
 pub fn command_install(args: &InstallArgs) -> Result<(), AppError> {
     info!("Installing ...");
 
@@ -157,26 +138,27 @@ pub fn command_install(args: &InstallArgs) -> Result<(), AppError> {
 
     info!("Hooks created ok");
 
-    let ours = dunce::canonicalize(&bin_dir)?
-        .to_string_lossy()
-        .replace('\\', "/");
+    let installed = hooks_path::installed_dir()?;
 
-    match get_git_global_hook_path()? {
-        Some(current) if current.replace('\\', "/") != ours && !args.force => {
-            warn!("core.hooksPath is already set to: {current}");
-            warn!("Use `goh install --force` to overwrite it");
-            return Err(AppError::GitError);
+    match hooks_path::status(&installed)? {
+        HooksPathStatus::Healthy => {
+            info!("core.hooksPath already points to {}", installed.display());
         }
-        _ => {
-            let status = Command::new("git")
-                .args(["config", "--global", "core.hooksPath"])
-                .arg(&bin_dir)
-                .status()
-                .map_err(|_| AppError::GitError)?;
-            if !status.success() {
-                return Err(AppError::GitError);
-            }
+        HooksPathStatus::Missing => {
+            hooks_path::set_global(&bin_dir)?;
             info!("core.hooksPath set to {}", bin_dir.display());
+        }
+        HooksPathStatus::Drifted(current) if args.force => {
+            warn!("Overwriting core.hooksPath: {}", current.display());
+            hooks_path::save_previous(&current)?;
+            hooks_path::set_global(&bin_dir)?;
+            info!("core.hooksPath set to {}", bin_dir.display());
+        }
+        HooksPathStatus::Drifted(current) => {
+            return Err(AppError::HooksPathDrift {
+                current,
+                expected: installed,
+            });
         }
     }
 

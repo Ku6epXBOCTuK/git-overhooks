@@ -1,5 +1,6 @@
 use crate::{
     commands::ascii::{AsciiArgs, command_ascii},
+    commands::check::{CheckArgs, command_check},
     commands::comments::{CommentsArgs, command_comments},
     commands::hook::{HookArgs, command_hook},
     commands::ignore::{IgnoreArgs, UnignoreArgs, command_ignore, command_unignore},
@@ -12,6 +13,7 @@ use clap::{Parser, Subcommand};
 use clap_verbosity_flag::Verbosity;
 
 mod ascii;
+mod check;
 mod comments;
 mod hook;
 mod ignore;
@@ -144,6 +146,15 @@ EXAMPLES
     )]
     Unignore(UnignoreArgs),
     #[command(
+        about = "Diagnose core.hooksPath drift",
+        long_about = "Compare the global core.hooksPath with the installed hooks directory.",
+        after_long_help = r#"EXIT CODES
+  0  core.hooksPath points to the installed hooks directory
+  1  git failed or the hooks directory is missing
+  2  core.hooksPath is unset or points elsewhere; run `goh install` or `goh install --force`"#
+    )]
+    Check(CheckArgs),
+    #[command(
         about = "Internal: run hook scripts (called by git wrappers)",
         hide = true
     )]
@@ -158,6 +169,7 @@ pub fn run(cli: Cli) -> Result<(), AppError> {
         Commands::Ascii(args) => command_ascii(&args),
         Commands::Ignore(args) => command_ignore(&args),
         Commands::Unignore(args) => command_unignore(&args),
+        Commands::Check(args) => command_check(&args),
         Commands::Hook(args) => command_hook(&args),
     }
 }
@@ -215,6 +227,19 @@ mod tests {
         assert!(section.contains("@vitest-environment"), "{section}");
         assert!(section.contains("ignores case"), "{section}");
         assert!(help.contains("default []"), "{help}");
+    }
+
+    #[test]
+    fn check_help_explains_the_force_hint() {
+        let mut command = Cli::command();
+        let help = command
+            .find_subcommand_mut("check")
+            .unwrap()
+            .render_long_help()
+            .to_string();
+
+        assert!(help.contains("install --force"), "{help}");
+        assert!(help.contains("EXIT CODES"), "{help}");
     }
 
     #[test]

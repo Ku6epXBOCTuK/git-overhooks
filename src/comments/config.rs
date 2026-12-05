@@ -3,7 +3,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use crate::{error::AppError, hooks::HooksFile};
+use crate::{error::AppError, hooks::HooksFile, hooks_path::HooksPathFile};
 
 pub use crate::common::{CONFIG_FILE, IGNORE_FILE};
 
@@ -238,6 +238,7 @@ impl Default for CommentConfig {
 pub(crate) struct FileConfig {
     comments: Option<CommentsFile>,
     pub(crate) hooks: Option<HooksFile>,
+    pub(crate) hooks_path: Option<HooksPathFile>,
 }
 
 #[derive(Debug, Default, Deserialize)]

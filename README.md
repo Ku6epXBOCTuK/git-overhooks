@@ -224,6 +224,10 @@ FIXME = ["fix-me"]
 BUGFIX = ["bug-fix"]
 ```
 
+`goh install --force` добавляет в этот файл служебный раздел
+`[hooks_path] previous`. `goh uninstall` возвращает оттуда прежний
+`core.hooksPath` и удаляет раздел.
+
 Неизвестный ключ или битый TOML — это ошибка: `goh` печатает путь к файлу, номер
 строки и останавливается с ненулевым кодом возврата, а не проверяет файлы по
 умолчаниям.
@@ -330,14 +334,30 @@ just install
    автоформатирования и настраивает `git config --global core.hooksPath`.
 
 Если `core.hooksPath` уже занят другим инструментом, `goh install` без `--force`
-предупредит и не тронет его.
+предупредит и не тронет его. `goh install --force` сохраняет прежний путь в
+`~/.config/goh/goh.toml` и возвращает его при `goh uninstall`.
+
+## Диагностика
+
+```sh
+goh check
+```
+
+Команда сравнивает глобальный `core.hooksPath` с `~/.config/goh/bin`:
+
+- `0` — путь совпадает;
+- `2` — путь не задан или указывает куда-то ещё, нужна подсказка команды;
+- `1` — git не работает или каталог `bin/` отсутствует.
 
 ## Отключение
 
 ```sh
-goh uninstall            # снимает core.hooksPath, файлы остаются
+goh uninstall                 # возвращает прежний путь или снимает core.hooksPath
 goh uninstall --remove-files  # дополнительно удаляет ~/.config/goh
 ```
+
+Если сохранённый путь совпадает с `~/.config/goh/bin`, `goh uninstall` не
+восстанавливает его, а просто снимает `core.hooksPath`.
 
 Откатить вручную: `git config --global --unset core.hooksPath`.
 
