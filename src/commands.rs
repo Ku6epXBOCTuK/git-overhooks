@@ -2,6 +2,7 @@ use crate::{
     commands::ascii::{AsciiArgs, command_ascii},
     commands::check::{CheckArgs, command_check},
     commands::comments::{CommentsArgs, command_comments},
+    commands::fix_perms::{FixPermsArgs, command_fix_perms},
     commands::ignore::{IgnoreArgs, UnignoreArgs, command_ignore, command_unignore},
     commands::install::{InstallArgs, command_install},
     commands::run::{RunArgs, command_run},
@@ -15,6 +16,7 @@ use clap_verbosity_flag::Verbosity;
 mod ascii;
 mod check;
 mod comments;
+mod fix_perms;
 mod ignore;
 mod install;
 mod run;
@@ -155,6 +157,24 @@ EXAMPLES
     )]
     Check(CheckArgs),
     #[command(
+        about = "Set executable bits on hook scripts (Unix)",
+        long_about = "Recursively add the executable bit to hook scripts on Unix.",
+        after_long_help = r#"PATHS
+  no PATH:  ~/.config/goh/bin and ~/.config/goh/hooks.d (the scripts goh runs)
+  PATH:     every regular file below PATH, for example .husky, .git-hooks
+            or .git/hooks
+
+  Symlinks are not followed. Existing read and write bits are kept.
+
+WINDOWS
+  Executable permissions are not used: goh prints a hint and changes nothing.
+
+EXIT CODE
+  0  permissions are set, or the platform is Windows
+  1  a file could not be accessed"#
+    )]
+    FixPerms(FixPermsArgs),
+    #[command(
         about = "Run a hook manually, without a git commit",
         long_about = "Run the hook steps that git would run, without making a commit.",
         after_long_help = format!(r#"WHEN TO USE
@@ -200,6 +220,7 @@ pub fn run(cli: Cli) -> Result<(), AppError> {
         Commands::Ignore(args) => command_ignore(&args),
         Commands::Unignore(args) => command_unignore(&args),
         Commands::Check(args) => command_check(&args),
+        Commands::FixPerms(args) => command_fix_perms(&args),
         Commands::Run(args) => command_run(&args),
     }
 }
@@ -341,6 +362,33 @@ mod tests {
 
         for hook in crate::common::GIT_HOOKS {
             assert!(help.contains(hook), "help does not mention [{hook}]");
+        }
+    }
+
+    #[test]
+    fn fix_perms_help_explains_paths_and_windows() {
+        let mut command = Cli::command();
+        let help = command
+            .find_subcommand_mut("fix-perms")
+            .unwrap()
+            .render_long_help()
+            .to_string();
+
+        assert!(help.contains("hooks.d"), "{help}");
+        assert!(help.contains("Windows"), "{help}");
+    }
+
+    #[test]
+    fn fix_perms_takes_an_optional_path() {
+        let cli = Cli::try_parse_from(["goh", "fix-perms"]).unwrap();
+        assert!(matches!(cli.command, Commands::FixPerms(args) if args.path.is_none()));
+
+        let cli = Cli::try_parse_from(["goh", "fix-perms", "hooks"]).unwrap();
+        match cli.command {
+            Commands::FixPerms(args) => {
+                assert_eq!(args.path, Some(std::path::PathBuf::from("hooks")));
+            }
+            _ => panic!("fix-perms must accept a path"),
         }
     }
 }

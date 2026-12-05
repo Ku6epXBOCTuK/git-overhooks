@@ -12,25 +12,14 @@ use crate::{
 use clap::Args;
 use tracing::{info, warn};
 
+#[cfg(unix)]
+use crate::permissions;
+
 #[derive(Args, Debug)]
 pub struct InstallArgs {
     /// NOTE: Force overwrite core.hooksPath
     #[arg(short, long)]
     force: bool,
-}
-
-// NOTE: on unix the permission change can fail, on other platforms there is
-// nothing to do, so the Result is only meaningful on unix.
-#[cfg_attr(not(unix), allow(clippy::unnecessary_wraps))]
-fn set_executable(path: &Path) -> Result<(), AppError> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755))?;
-    }
-    #[cfg(not(unix))]
-    let _ = path;
-    Ok(())
 }
 
 fn remove_legacy_checks(base: &Path) -> Result<(), AppError> {
@@ -80,7 +69,8 @@ fn write_git_hook(bin_dir: &Path, hook_name: &str) -> Result<(), AppError> {
     info!("Write hook: {hook_name}");
     let path = bin_dir.join(hook_name);
     fs::write(&path, hook_contents(hook_name))?;
-    set_executable(&path)?;
+    #[cfg(unix)]
+    permissions::make_executable(&path)?;
 
     Ok(())
 }

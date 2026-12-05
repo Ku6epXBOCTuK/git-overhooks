@@ -7,6 +7,12 @@ pub enum AppError {
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
 
+    #[error("Cannot access {}: {source}", path.display())]
+    Access {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+
     #[error("Unknown error: {0}")]
     Unknown(String),
 
@@ -62,6 +68,7 @@ impl From<AppError> for AppExitCode {
     fn from(err: AppError) -> Self {
         match err {
             AppError::Io(_)
+            | AppError::Access { .. }
             | AppError::Unknown(_)
             | AppError::InvalidArgument(_)
             | AppError::HookFailed(_)

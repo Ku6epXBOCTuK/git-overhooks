@@ -22,6 +22,8 @@ mod git_util;
 mod hooks;
 mod hooks_path;
 mod ignore;
+#[cfg(unix)]
+mod permissions;
 mod walk;
 
 fn setup() -> Result<(), AppError> {

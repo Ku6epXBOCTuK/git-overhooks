@@ -175,6 +175,19 @@ fn resolve_sh() -> Result<PathBuf, AppError> {
     Err(AppError::ShNotFound)
 }
 
+#[cfg(unix)]
+fn warn_if_not_executable(script: &Path) {
+    if !crate::permissions::is_executable(script) {
+        warn_user(format!(
+            "{} is not executable; run `goh fix-perms <path>`",
+            script.display()
+        ));
+    }
+}
+
+#[cfg(not(unix))]
+fn warn_if_not_executable(_script: &Path) {}
+
 fn run_script(sh: &Path, script: &Path, args: &[String], goh_bin: &Path) -> Result<(), AppError> {
     debug!("Run script: {}", script.display());
     let script_str = script.to_string_lossy().replace('\\', "/");
@@ -227,6 +240,7 @@ pub fn run(paths: &HookPaths, hook: &str, args: &[String]) -> Result<(), AppErro
                 check.run(&repo.root)?;
             }
             Step::Script(script) => {
+                warn_if_not_executable(&script);
                 let sh = sh.as_ref().expect("sh is resolved when scripts exist");
                 let goh_bin = goh_bin
                     .as_ref()

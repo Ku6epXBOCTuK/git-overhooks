@@ -35,6 +35,7 @@ goh install                  # install the hooks
 goh uninstall                # remove the hooks and restore the old core.hooksPath
 goh uninstall --remove-files # also remove ~/.config/goh
 goh check                    # check that core.hooksPath points to goh
+goh fix-perms                # add exec bits to hook scripts (Unix)
 goh run pre-commit           # run the hook chain without a commit
 goh comments                 # report comment problems
 goh comments --staged        # check staged files only
@@ -64,9 +65,14 @@ built from the source code, so it stays in sync with the code.
 
 ## Add your own hook
 
-Put an executable POSIX script in the folder for the hook. Example:
+Put a POSIX script in the folder for the hook. Example:
 `~/.config/goh/hooks.d/pre-push.d/publish.sh`. Files run in alphabetical order.
 Number prefixes set the order.
+
+On Unix, run `goh fix-perms` after you add a script. To fix scripts in another
+folder, pass that folder, for example `goh fix-perms .husky`. The command keeps
+read and write bits and does not follow symlinks. On Windows, no permission
+change is needed.
 
 ## Development
 
