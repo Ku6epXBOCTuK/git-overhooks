@@ -207,7 +207,9 @@ fn describe(finding: &Finding, expected: &str, write: bool, remove: bool) -> Str
             } else {
                 "the block is kept, removal needs --remove"
             };
-            format!("no keyword at the start of the comment: expected {expected} - {outcome}")
+            format!(
+                "no keyword at the start of the comment: expected {expected} - {outcome}; docs need a signal: `name`, # Heading, code, link or @tag"
+            )
         }
         Action::Normalized => {
             let original = finding.original.as_deref().unwrap_or_default();
