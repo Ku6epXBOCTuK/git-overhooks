@@ -2,6 +2,7 @@ use crate::{
     commands::ascii::{AsciiArgs, command_ascii},
     commands::check::{CheckArgs, command_check},
     commands::comments::{CommentsArgs, command_comments},
+    commands::commit::{CommitArgs, command_commit},
     commands::fix_perms::{FixPermsArgs, command_fix_perms},
     commands::ignore::{IgnoreArgs, UnignoreArgs, command_ignore, command_unignore},
     commands::init_repo::command_init_repo,
@@ -18,6 +19,7 @@ use clap_verbosity_flag::Verbosity;
 mod ascii;
 mod check;
 mod comments;
+mod commit;
 mod fix_perms;
 mod ignore;
 mod init_repo;
@@ -228,6 +230,32 @@ EXIT CODE
   other the code of the step that failed"#, sources::help_rows(), crate::common::GIT_HOOKS.join(", "))
     )]
     Run(RunArgs),
+    #[command(
+        about = "Create a conventional commit",
+        long_about = "Build a conventional header and call git commit.",
+        after_long_help = r#"ARGUMENTS
+  TYPE     one of the conventional types listed above
+  MESSAGE  commit subject, one line
+  SCOPE    optional scope, for example parser
+
+OPTIONS
+  --amend     replace the previous commit with this one
+  --no-edit   pass --no-edit to git; MESSAGE is still the commit subject
+
+EXAMPLES
+  goh commit docs "meant"       docs: meant
+  goh commit fix "bug" parser   fix(parser): bug
+  goh commit fix "bug" --amend --no-edit
+
+HOOKS
+  git commit runs the configured hooks, including the ones goh installs.
+  A failing hook aborts the commit and the command returns its exit code.
+
+EXIT CODE
+  0  the commit was created
+  other  git failed or a hook rejected the commit"#
+    )]
+    Commit(CommitArgs),
 }
 
 pub fn run(cli: Cli) -> Result<(), AppError> {
@@ -242,6 +270,7 @@ pub fn run(cli: Cli) -> Result<(), AppError> {
         Commands::Check(args) => command_check(&args),
         Commands::FixPerms(args) => command_fix_perms(&args),
         Commands::Run(args) => command_run(&args),
+        Commands::Commit(args) => command_commit(&args),
     }
 }
 
@@ -426,5 +455,67 @@ mod tests {
             }
             _ => panic!("fix-perms must accept a path"),
         }
+    }
+
+    #[test]
+    fn commit_takes_type_message_and_scope() {
+        let cli = Cli::try_parse_from(["goh", "commit", "docs", "meant"]).unwrap();
+        match cli.command {
+            Commands::Commit(args) => {
+                assert_eq!(args.commit_type.as_str(), "docs");
+                assert_eq!(args.message, "meant");
+                assert!(args.scope.is_none());
+            }
+            _ => panic!("commit must accept a type and a message"),
+        }
+
+        let cli = Cli::try_parse_from(["goh", "commit", "fix", "bug", "parser"]).unwrap();
+        match cli.command {
+            Commands::Commit(args) => {
+                assert_eq!(args.commit_type.as_str(), "fix");
+                assert_eq!(args.message, "bug");
+                assert_eq!(args.scope.as_deref(), Some("parser"));
+            }
+            _ => panic!("commit must accept a scope"),
+        }
+    }
+
+    #[test]
+    fn commit_accepts_amend_and_no_edit() {
+        let cli =
+            Cli::try_parse_from(["goh", "commit", "fix", "bug", "--amend", "--no-edit"]).unwrap();
+        match cli.command {
+            Commands::Commit(args) => {
+                assert!(args.amend);
+                assert!(args.no_edit);
+                assert!(args.scope.is_none());
+            }
+            _ => panic!("commit must accept amend flags"),
+        }
+    }
+
+    #[test]
+    fn commit_rejects_unknown_type() {
+        assert!(Cli::try_parse_from(["goh", "commit", "unknown", "bug"]).is_err());
+    }
+
+    #[test]
+    fn commit_help_examples_arguments_and_hooks() {
+        let mut command = Cli::command();
+        let help = command
+            .find_subcommand_mut("commit")
+            .unwrap()
+            .render_long_help()
+            .to_string();
+
+        assert!(help.contains("TYPE"), "{help}");
+        assert!(help.contains("MESSAGE"), "{help}");
+        assert!(help.contains("SCOPE"), "{help}");
+        assert!(help.contains("fix(parser): bug"), "{help}");
+        assert!(help.contains("git commit"), "{help}");
+        assert!(
+            help.contains("possible values: build, chore, ci, docs, feat, fix, perf, refactor, revert, style, test"),
+            "{help}"
+        );
     }
 }

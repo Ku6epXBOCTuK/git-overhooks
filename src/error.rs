@@ -53,6 +53,9 @@ pub enum AppError {
     #[error("Hook failed with exit code {0}")]
     HookFailed(i32),
 
+    #[error("git commit failed with exit code {0}")]
+    CommitFailed(i32),
+
     #[error("Invalid config file {path}: {message}")]
     Config { path: String, message: String },
 }
@@ -75,6 +78,7 @@ impl From<AppError> for AppExitCode {
             | AppError::Unknown(_)
             | AppError::InvalidArgument(_)
             | AppError::HookFailed(_)
+            | AppError::CommitFailed(_)
             | AppError::HooksPathBinMissing(_)
             | AppError::Config { .. } => AppExitCode::UnknownError,
             AppError::HooksPathMissing | AppError::HooksPathDrift { .. } => {
@@ -109,13 +113,15 @@ impl From<Result<(), AppError>> for Exit {
     }
 }
 
+fn propagate_code(code: i32) -> ExitCode {
+    ExitCode::from(u8::try_from(code.clamp(0, 255)).unwrap_or(0))
+}
+
 impl Termination for Exit {
     fn report(self) -> ExitCode {
         match self.0 {
             Ok(()) => ExitCode::SUCCESS,
-            Err(AppError::HookFailed(code)) => {
-                ExitCode::from(u8::try_from(code.clamp(0, 255)).unwrap_or(0))
-            }
+            Err(AppError::HookFailed(code) | AppError::CommitFailed(code)) => propagate_code(code),
             Err(err @ (AppError::HooksPathMissing | AppError::HooksPathDrift { .. })) => {
                 eprintln!("{err}");
                 ExitCode::from(AppExitCode::HooksPathDrift)

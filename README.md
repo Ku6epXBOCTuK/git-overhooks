@@ -38,6 +38,7 @@ goh init-repo                # create local hook folders in this repository
 goh check                    # check that core.hooksPath points to goh
 goh fix-perms                # add exec bits to hook scripts (Unix)
 goh run pre-commit           # run the hook chain without a commit
+goh commit fix "bug" parser  # create a conventional commit through git
 goh comments                 # report comment problems
 goh comments --staged        # check staged files only
 goh ascii                    # check test names and messages for ASCII
@@ -62,6 +63,7 @@ built from the source code, so it stays in sync with the code.
 - `goh install --help`, `goh uninstall --help`, `goh check --help`: install,
   remove, diagnose.
 - `goh run --help`: manual hook run, arguments, available sources.
+- `goh commit --help`: conventional header, arguments, hooks, exit code.
 - Hook order and the list of built-in checks: [`src/hooks.rs`](src/hooks.rs).
 
 ## Add your own hook

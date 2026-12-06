@@ -1,13 +1,17 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, ExitStatus};
 
 use crate::error::AppError;
 
+fn command(root: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new("git");
+    command.args(args).current_dir(root);
+    command
+}
+
 pub(crate) fn git(root: &Path, args: &[&str]) -> Result<Vec<String>, AppError> {
-    let output = Command::new("git")
-        .args(args)
-        .current_dir(root)
+    let output = command(root, args)
         .output()
         .map_err(|_| AppError::GitError)?;
 
@@ -24,9 +28,7 @@ pub(crate) fn git(root: &Path, args: &[&str]) -> Result<Vec<String>, AppError> {
 }
 
 pub(crate) fn git_bytes(root: &Path, args: &[&str]) -> Result<Vec<u8>, AppError> {
-    let output = Command::new("git")
-        .args(args)
-        .current_dir(root)
+    let output = command(root, args)
         .output()
         .map_err(|_| AppError::GitError)?;
 
@@ -35,6 +37,10 @@ pub(crate) fn git_bytes(root: &Path, args: &[&str]) -> Result<Vec<u8>, AppError>
     }
 
     Ok(output.stdout)
+}
+
+pub(crate) fn git_status(root: &Path, args: &[&str]) -> Result<ExitStatus, AppError> {
+    command(root, args).status().map_err(|_| AppError::GitError)
 }
 
 pub(crate) fn collect_files(root: &Path, staged: bool) -> Result<Vec<String>, AppError> {

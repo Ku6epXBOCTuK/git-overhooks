@@ -15,6 +15,7 @@ mod check;
 mod commands;
 mod comments;
 mod common;
+mod conventional;
 mod error;
 mod file_set;
 mod format;
