@@ -2,6 +2,12 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## [v0.4.0](https://github.com/Ku6epXBOCTuK/git-overhooks/compare/7f223396c6479b133d050f452ffd7bb748c697e8..v0.4.0) - 2026-12-06
+#### Features
+- (**commands**) add conventional commit command - ([7f22339](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/7f223396c6479b133d050f452ffd7bb748c697e8)) - Ku6epXBOCTuK
+
+- - -
+
 ## [v0.3.0](https://github.com/Ku6epXBOCTuK/git-overhooks/compare/a59e7ae70a8c4a322e05c51a7a2bea78e772de26..v0.3.0) - 2026-12-05
 #### Features
 - (**hooks**) add local hook sources and init-repo command - ([a59e7ae](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/a59e7ae70a8c4a322e05c51a7a2bea78e772de26)) - Ku6epXBOCTuK
