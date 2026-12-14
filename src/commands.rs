@@ -1,5 +1,6 @@
 use crate::{
     commands::ascii::{AsciiArgs, command_ascii},
+    commands::auto::{AutoArgs, command_auto},
     commands::check::{CheckArgs, command_check},
     commands::comments::{CommentsArgs, command_comments},
     commands::commit::{CommitArgs, command_commit},
@@ -17,6 +18,7 @@ use clap::{Parser, Subcommand};
 use clap_verbosity_flag::Verbosity;
 
 mod ascii;
+mod auto;
 mod check;
 mod comments;
 mod commit;
@@ -231,6 +233,36 @@ EXIT CODE
     )]
     Run(RunArgs),
     #[command(
+        about = "Stage deletions, imports and mechanical replacements",
+        long_about = "Stage removals, import lines, call arguments and field paths.",
+        after_long_help = r#"WHAT IS STAGED
+  A removed line is staged only when its hunk has no added lines at all
+  or the line is empty. Deletions are not reviewed. A line removed as part
+  of a replacement stays unstaged when the replacement is not accepted.
+
+  An added line is staged when it is empty, a declaration line, a call
+  argument, a field path or a renamed identifier. Detectors work on single
+  lines, so a replacement is staged even when its lines land in different
+  hunks.
+
+  A declaration is an import, an interface, a type alias, a destructuring
+  binding or a destructured function parameter. Import forms are use, mod,
+  extern crate, import, export from and require. An argument changes inside
+  a call. A field path changes only identifiers and dots, as in
+  entity.field1 -> entity.field2.field1.
+
+  Other added lines stay unstaged for review.
+
+SCOPE
+  The diff between the index and the working tree is used. Changes already
+  staged are left as they are. Untracked files are not part of git diff.
+
+EXIT CODE
+  0  the command completed, skipped hunks are reported
+  1  git failed or the current folder is not a repository"#
+    )]
+    Auto(AutoArgs),
+    #[command(
         about = "Create a conventional commit",
         long_about = "Build a conventional header and call git commit.",
         after_long_help = r#"ARGUMENTS
@@ -270,6 +302,7 @@ pub fn run(cli: Cli) -> Result<(), AppError> {
         Commands::Check(args) => command_check(&args),
         Commands::FixPerms(args) => command_fix_perms(&args),
         Commands::Run(args) => command_run(&args),
+        Commands::Auto(args) => command_auto(&args),
         Commands::Commit(args) => command_commit(&args),
     }
 }
@@ -454,6 +487,46 @@ mod tests {
                 assert_eq!(args.path, Some(std::path::PathBuf::from("hooks")));
             }
             _ => panic!("fix-perms must accept a path"),
+        }
+    }
+
+    #[test]
+    fn auto_takes_dry_run() {
+        let cli = Cli::try_parse_from(["goh", "auto"]).unwrap();
+        match cli.command {
+            Commands::Auto(args) => assert!(!args.dry_run),
+            _ => panic!("auto must be a command"),
+        }
+
+        let cli = Cli::try_parse_from(["goh", "auto", "--dry-run"]).unwrap();
+        match cli.command {
+            Commands::Auto(args) => assert!(args.dry_run),
+            _ => panic!("auto must accept --dry-run"),
+        }
+    }
+
+    #[test]
+    fn auto_help_explains_deletions_replacements_and_imports() {
+        let mut command = Cli::command();
+        let help = command
+            .find_subcommand_mut("auto")
+            .unwrap()
+            .render_long_help()
+            .to_string();
+
+        for text in [
+            "removed line",
+            "empty",
+            "interface",
+            "type alias",
+            "destructuring",
+            "field path",
+            "call argument",
+            "rename",
+            "import",
+            "unstaged",
+        ] {
+            assert!(help.contains(text), "{text} missing from help");
         }
     }
 

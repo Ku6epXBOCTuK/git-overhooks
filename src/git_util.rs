@@ -10,13 +10,36 @@ fn command(root: &Path, args: &[&str]) -> Command {
     command
 }
 
+pub(crate) fn git_error(command: &str, detail: impl Into<String>) -> AppError {
+    AppError::GitFailed {
+        command: command.to_string(),
+        detail: detail.into(),
+    }
+}
+
+fn git_command(args: &[&str]) -> String {
+    format!("git {}", args.join(" "))
+}
+
+pub(crate) fn git_failed(args: &[&str], status: ExitStatus, stderr: &[u8]) -> AppError {
+    let code = status.code().unwrap_or(-1);
+    let stderr = String::from_utf8_lossy(stderr);
+    let detail = stderr.trim();
+    let detail = if detail.is_empty() {
+        format!("exit code {code}")
+    } else {
+        format!("exit code {code}: {detail}")
+    };
+    git_error(&git_command(args), detail)
+}
+
 pub(crate) fn git(root: &Path, args: &[&str]) -> Result<Vec<String>, AppError> {
     let output = command(root, args)
         .output()
-        .map_err(|_| AppError::GitError)?;
+        .map_err(|err| git_error(&git_command(args), err.to_string()))?;
 
     if !output.status.success() {
-        return Err(AppError::GitError);
+        return Err(git_failed(args, output.status, &output.stderr));
     }
 
     Ok(String::from_utf8_lossy(&output.stdout)
@@ -30,17 +53,19 @@ pub(crate) fn git(root: &Path, args: &[&str]) -> Result<Vec<String>, AppError> {
 pub(crate) fn git_bytes(root: &Path, args: &[&str]) -> Result<Vec<u8>, AppError> {
     let output = command(root, args)
         .output()
-        .map_err(|_| AppError::GitError)?;
+        .map_err(|err| git_error(&git_command(args), err.to_string()))?;
 
     if !output.status.success() {
-        return Err(AppError::GitError);
+        return Err(git_failed(args, output.status, &output.stderr));
     }
 
     Ok(output.stdout)
 }
 
 pub(crate) fn git_status(root: &Path, args: &[&str]) -> Result<ExitStatus, AppError> {
-    command(root, args).status().map_err(|_| AppError::GitError)
+    command(root, args)
+        .status()
+        .map_err(|err| git_error(&git_command(args), err.to_string()))
 }
 
 pub(crate) fn collect_files(root: &Path, staged: bool) -> Result<Vec<String>, AppError> {
@@ -67,26 +92,28 @@ pub(crate) fn collect_files(root: &Path, staged: bool) -> Result<Vec<String>, Ap
 }
 
 pub fn repo_root() -> Result<PathBuf, AppError> {
+    let args = ["rev-parse", "--show-toplevel"];
     let output = Command::new("git")
-        .args(["rev-parse", "--show-toplevel"])
+        .args(args)
         .output()
-        .map_err(|_| AppError::GitError)?;
+        .map_err(|err| git_error(&git_command(&args), err.to_string()))?;
     if !output.status.success() {
-        return Err(AppError::GitError);
+        return Err(git_failed(&args, output.status, &output.stderr));
     }
     let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
     if text.is_empty() {
-        return Err(AppError::GitError);
+        return Err(git_error(&git_command(&args), "empty output"));
     }
     Ok(PathBuf::from(text))
 }
 
 pub fn absolute_git_dir(root: &Path) -> Result<PathBuf, AppError> {
-    git(root, &["rev-parse", "--absolute-git-dir"])?
+    let args = ["rev-parse", "--absolute-git-dir"];
+    git(root, &args)?
         .into_iter()
         .next()
         .map(PathBuf::from)
-        .ok_or(AppError::GitError)
+        .ok_or_else(|| git_error(&git_command(&args), "empty output"))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,15 +138,40 @@ impl RepoPaths {
 }
 
 pub fn read_staged_bytes(root: &Path, file: &str) -> Result<Option<Vec<u8>>, AppError> {
+    let args = ["show", &format!(":{file}")];
     let output = Command::new("git")
-        .args(["show", &format!(":{file}")])
+        .args(args)
         .current_dir(root)
         .output()
-        .map_err(|_| AppError::GitError)?;
+        .map_err(|err| git_error(&git_command(&args), err.to_string()))?;
 
     if !output.status.success() {
         return Ok(None);
     }
 
     Ok(Some(output.stdout))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn git_failure_reports_command_and_stderr() {
+        let root = std::env::temp_dir().join(format!("goh-git-error-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&root)
+            .status()
+            .unwrap();
+
+        let err = git(&root, &["diff", "--no-such-option"]).unwrap_err();
+        let text = err.to_string();
+        assert!(text.contains("git diff --no-such-option"), "{text}");
+        assert!(text.contains("invalid option"), "{text}");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

@@ -25,8 +25,8 @@ pub enum AppError {
     #[error("Internal error")]
     InternalError,
 
-    #[error("Git error")]
-    GitError,
+    #[error("git {command} failed: {detail}")]
+    GitFailed { command: String, detail: String },
 
     #[error("Not inside a git repository")]
     NotAGitRepository,
@@ -84,7 +84,7 @@ impl From<AppError> for AppExitCode {
             AppError::HooksPathMissing | AppError::HooksPathDrift { .. } => {
                 AppExitCode::HooksPathDrift
             }
-            AppError::GitError
+            AppError::GitFailed { .. }
             | AppError::GitConfig { .. }
             | AppError::ShNotFound
             | AppError::NotAGitRepository => AppExitCode::GitError,

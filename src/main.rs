@@ -25,6 +25,7 @@ mod hooks_path;
 mod ignore;
 #[cfg(unix)]
 mod permissions;
+mod staging;
 mod walk;
 
 fn setup() -> Result<(), AppError> {
