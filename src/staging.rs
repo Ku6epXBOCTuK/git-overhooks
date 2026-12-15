@@ -961,7 +961,7 @@ fn argument_char(line: &SyntaxLine, index: usize, ch: char) -> bool {
     }
     matches!(
         ch,
-        '.' | ',' | '\'' | '"' | '`' | ':' | '#' | '@' | '/' | ' ' | '&' | '(' | ')'
+        '.' | ',' | '\'' | '"' | '`' | ':' | '#' | '@' | '/' | ' ' | '&' | '(' | ')' | '[' | ']'
     ) && inside_call(line, index)
 }
 
@@ -1851,6 +1851,21 @@ mod tests {
         git(&root, &["add", "a.rs"]);
         git(&root, &["commit", "-qm", "base"]);
         let worktree = "fn run() {\n    restore_snapshot_offline(\n        &source,\n        &db_path,\n        at(4),\n        &crate::test_support::admin_grant(),\n    );\n}\n";
+        std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+        assert_eq!(stage_all(&root, worktree), worktree);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn inserted_call_argument_with_array_literal_is_staged() {
+        let root = repo("inserted-array-argument");
+        let base =
+            "fn run() {\n    create_document(\n        &db,\n        \"Guide\",\n    );\n}\n";
+        std::fs::write(root.join("a.rs"), base).unwrap();
+        git(&root, &["add", "a.rs"]);
+        git(&root, &["commit", "-qm", "base"]);
+        let worktree = "fn run() {\n    create_document(\n        &db,\n        &caller(&[\"log\"]),\n        \"Guide\",\n    );\n}\n";
         std::fs::write(root.join("a.rs"), worktree).unwrap();
 
         assert_eq!(stage_all(&root, worktree), worktree);
