@@ -82,7 +82,7 @@ mod tests {
     #[test]
     fn missing_default_roots_are_skipped() {
         let base = temp("empty");
-        assert_eq!(roots_for(&base, None), Vec::new());
+        assert!(roots_for(&base, None).is_empty());
         let _ = fs::remove_dir_all(&base);
     }
 }

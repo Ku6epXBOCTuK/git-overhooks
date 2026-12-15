@@ -97,6 +97,9 @@ just git-show-hooks  # show the current core.hooksPath
 pnpm run post-check  # comments + format + check
 ```
 
+On Windows, run `rustup target add x86_64-unknown-linux-gnu` once before
+`pnpm run post-check`.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).

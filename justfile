@@ -7,6 +7,7 @@ install:
 check:
 	cargo fmt --all
 	cargo clippy --all-targets -- -D warnings
+	cargo clippy --all-targets --target x86_64-unknown-linux-gnu -- -D warnings
 	cargo test
 
 dev:
