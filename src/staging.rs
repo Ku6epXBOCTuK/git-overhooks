@@ -137,7 +137,7 @@ enum DeclarationKind {
     Binding,
 }
 
-fn declaration(line: &str) -> Option<DeclarationKind> {
+fn declaration_kind(line: &str) -> Option<DeclarationKind> {
     let line = line.trim_start();
     let text = strip_visibility(line);
     if text.starts_with("mod ") {
@@ -168,39 +168,295 @@ fn declaration(line: &str) -> Option<DeclarationKind> {
     (binding || parameter).then_some(DeclarationKind::Binding)
 }
 
-#[derive(Debug, Clone, Copy)]
-struct OpenDeclaration {
-    kind: DeclarationKind,
-    braces: Option<usize>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Language {
+    Rust,
+    Script,
+    Other,
 }
 
-impl OpenDeclaration {
-    fn new(kind: DeclarationKind) -> Self {
-        Self { kind, braces: None }
+impl Language {
+    pub fn from_path(file: &str) -> Self {
+        let extension = file
+            .rsplit('.')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        match extension.as_str() {
+            "rs" => Self::Rust,
+            "js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs" => Self::Script,
+            _ => Self::Other,
+        }
     }
+}
 
-    fn feed(&mut self, text: &str) -> bool {
-        for ch in text.chars() {
-            match ch {
-                '{' => self.braces = Some(self.braces.unwrap_or(0) + 1),
-                '}' => {
-                    if let Some(depth) = self.braces {
-                        if depth == 1 {
-                            return false;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CellKind {
+    Code,
+    String,
+    Comment,
+}
+
+#[derive(Debug, Clone)]
+struct SyntaxLine {
+    text: String,
+    cells: Vec<CellKind>,
+    mechanical: Vec<bool>,
+    signature: Option<usize>,
+    whole: bool,
+    paren_depth: usize,
+    call_start: bool,
+    call_end: bool,
+}
+
+impl SyntaxLine {
+    fn has_mechanical(&self) -> bool {
+        self.mechanical.iter().any(|value| *value)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SignatureKind {
+    Fn,
+    Function,
+    Arrow,
+}
+
+#[derive(Debug, Clone)]
+struct Signature {
+    name: String,
+    kind: SignatureKind,
+    decl_line: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct FileSyntax {
+    lines: Vec<SyntaxLine>,
+    signatures: Vec<Signature>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SourcePair {
+    pub old: FileSyntax,
+    pub new: FileSyntax,
+}
+
+impl SourcePair {
+    pub fn parse(old: &str, new: &str, file: &str) -> Self {
+        let language = Language::from_path(file);
+        Self {
+            old: FileSyntax::parse(old, language),
+            new: FileSyntax::parse(new, language),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum DeclRef {
+    Whole,
+    Signature(usize),
+}
+
+enum LexState {
+    Normal,
+    BlockComment(usize),
+    Quoted {
+        quote: char,
+        escaped: bool,
+        raw_hashes: Option<usize>,
+    },
+}
+
+fn raw_string_prefix(chars: &[char], at: usize) -> Option<(usize, usize)> {
+    let mut position = at;
+    if chars.get(position) == Some(&'b') && chars.get(position + 1) == Some(&'r') {
+        position += 2;
+    } else if chars.get(position) == Some(&'r') {
+        position += 1;
+    } else {
+        return None;
+    }
+    let mut hashes = 0usize;
+    while chars.get(position) == Some(&'#') {
+        hashes += 1;
+        position += 1;
+    }
+    (chars.get(position) == Some(&'"')).then_some((position + 1 - at, hashes))
+}
+
+fn rust_char_literal_len(chars: &[char], at: usize) -> Option<usize> {
+    let mut position = at + 1;
+    if chars.get(position) == Some(&'\\') {
+        position += 2;
+        if chars.get(position.saturating_sub(1)) == Some(&'u') && chars.get(position) == Some(&'{')
+        {
+            while position < chars.len() && chars[position] != '}' {
+                position += 1;
+            }
+            position += 1;
+        }
+    } else {
+        position += 1;
+    }
+    (chars.get(position) == Some(&'\'')).then_some(position + 1 - at)
+}
+
+fn lex_lines(lines: &[String], language: Language) -> Vec<Vec<CellKind>> {
+    let mut state = LexState::Normal;
+    let mut result = Vec::with_capacity(lines.len());
+    for line in lines {
+        let chars: Vec<char> = line.chars().collect();
+        let mut cells = vec![CellKind::Code; chars.len()];
+        let mut index = 0;
+        while index < chars.len() {
+            match &mut state {
+                LexState::BlockComment(depth) => {
+                    cells[index] = CellKind::Comment;
+                    if chars[index] == '/' && chars.get(index + 1) == Some(&'*') {
+                        *depth += 1;
+                        if let Some(cell) = cells.get_mut(index + 1) {
+                            *cell = CellKind::Comment;
                         }
-                        self.braces = Some(depth - 1);
+                        index += 2;
+                        continue;
+                    }
+                    if chars[index] == '*' && chars.get(index + 1) == Some(&'/') {
+                        *depth -= 1;
+                        if let Some(cell) = cells.get_mut(index + 1) {
+                            *cell = CellKind::Comment;
+                        }
+                        index += 2;
+                        if *depth == 0 {
+                            state = LexState::Normal;
+                        }
+                        continue;
+                    }
+                    index += 1;
+                }
+                LexState::Quoted {
+                    quote,
+                    escaped,
+                    raw_hashes,
+                } => {
+                    cells[index] = CellKind::String;
+                    if let Some(hashes) = *raw_hashes {
+                        if chars[index] == '"' {
+                            let closed =
+                                (1..=hashes).all(|offset| chars.get(index + offset) == Some(&'#'));
+                            if closed {
+                                for offset in 1..=hashes {
+                                    if let Some(cell) = cells.get_mut(index + offset) {
+                                        *cell = CellKind::String;
+                                    }
+                                }
+                                index += hashes + 1;
+                                state = LexState::Normal;
+                                continue;
+                            }
+                        }
+                        index += 1;
+                    } else if *escaped {
+                        *escaped = false;
+                        index += 1;
+                    } else if chars[index] == '\\' {
+                        *escaped = true;
+                        index += 1;
+                    } else if chars[index] == *quote {
+                        index += 1;
+                        state = LexState::Normal;
+                    } else {
+                        index += 1;
                     }
                 }
-                _ => {}
+                LexState::Normal => {
+                    let ch = chars[index];
+                    if ch == '/' && chars.get(index + 1) == Some(&'/') {
+                        for cell in &mut cells[index..] {
+                            *cell = CellKind::Comment;
+                        }
+                        break;
+                    }
+                    if ch == '/' && chars.get(index + 1) == Some(&'*') {
+                        cells[index] = CellKind::Comment;
+                        cells[index + 1] = CellKind::Comment;
+                        state = LexState::BlockComment(1);
+                        index += 2;
+                        continue;
+                    }
+                    let previous_is_ident = index > 0
+                        && (chars[index - 1].is_alphanumeric() || chars[index - 1] == '_');
+                    if language == Language::Rust
+                        && !previous_is_ident
+                        && let Some((prefix_len, hashes)) = raw_string_prefix(&chars, index)
+                    {
+                        for cell in &mut cells[index..index + prefix_len] {
+                            *cell = CellKind::String;
+                        }
+                        state = LexState::Quoted {
+                            quote: '"',
+                            escaped: false,
+                            raw_hashes: Some(hashes),
+                        };
+                        index += prefix_len;
+                        continue;
+                    }
+                    if ch == '"' || (ch == '`' && language != Language::Rust) {
+                        cells[index] = CellKind::String;
+                        state = LexState::Quoted {
+                            quote: ch,
+                            escaped: false,
+                            raw_hashes: None,
+                        };
+                        index += 1;
+                        continue;
+                    }
+                    if ch == '\'' {
+                        if language == Language::Rust {
+                            if let Some(length) = rust_char_literal_len(&chars, index) {
+                                for cell in &mut cells[index..index + length] {
+                                    *cell = CellKind::String;
+                                }
+                                index += length;
+                            } else {
+                                index += 1;
+                            }
+                        } else {
+                            cells[index] = CellKind::String;
+                            state = LexState::Quoted {
+                                quote: '\'',
+                                escaped: false,
+                                raw_hashes: None,
+                            };
+                            index += 1;
+                        }
+                        continue;
+                    }
+                    index += 1;
+                }
             }
         }
-        !(self.braces.is_none()
-            && (text.ends_with(';')
-                || (self.kind == DeclarationKind::Import && text.contains(" from "))))
+        if let LexState::Quoted { escaped, .. } = &mut state {
+            *escaped = false;
+        }
+        result.push(cells);
     }
+    result
 }
 
-fn attribute_end(lines: &[&str], start: usize) -> Option<usize> {
+fn code_lines(lines: &[String], cells: &[Vec<CellKind>]) -> Vec<String> {
+    lines
+        .iter()
+        .zip(cells)
+        .map(|(line, cells)| {
+            line.chars()
+                .zip(cells)
+                .map(|(ch, cell)| if *cell == CellKind::Code { ch } else { ' ' })
+                .collect()
+        })
+        .collect()
+}
+
+fn attribute_end(lines: &[String], start: usize) -> Option<usize> {
     if !lines[start].trim().starts_with("#[") {
         return None;
     }
@@ -222,50 +478,386 @@ fn attribute_end(lines: &[&str], start: usize) -> Option<usize> {
     Some(lines.len())
 }
 
-fn declaration_lines(source: &str) -> Vec<bool> {
-    let lines: Vec<&str> = source.lines().collect();
-    let mut result = vec![false; lines.len()];
-    let mut open: Option<OpenDeclaration> = None;
-    for (index, line) in lines.iter().enumerate() {
-        let text = line.trim();
-        if open.is_none()
-            && let Some(kind) = declaration(text)
-        {
-            open = Some(OpenDeclaration::new(kind));
+fn mark_whole(
+    lines: &mut [SyntaxLine],
+    code: &[String],
+    start: usize,
+    kind: DeclarationKind,
+) -> usize {
+    let mut braces: Option<usize> = None;
+    let mut index = start;
+    loop {
+        let line = &mut lines[index];
+        line.whole = true;
+        line.mechanical.fill(true);
+        let text = code[index].trim();
+        let mut closed = false;
+        for ch in text.chars() {
+            match ch {
+                '{' => braces = Some(braces.unwrap_or(0) + 1),
+                '}' => {
+                    if let Some(depth) = braces {
+                        if depth == 1 {
+                            closed = true;
+                            break;
+                        }
+                        braces = Some(depth - 1);
+                    }
+                }
+                _ => {}
+            }
         }
-        result[index] = open.is_some();
-        if open.as_mut().is_some_and(|current| !current.feed(text)) {
-            open = None;
+        if closed
+            || (braces.is_none()
+                && (text.ends_with(';')
+                    || (kind == DeclarationKind::Import && text.contains(" from "))))
+        {
+            return index;
+        }
+        index += 1;
+        if index >= lines.len() {
+            return lines.len().saturating_sub(1);
         }
     }
+}
 
-    let mut j = 0;
-    while j < lines.len() {
-        let Some(mut end) = attribute_end(&lines, j) else {
-            j += 1;
+#[derive(Debug, Clone)]
+struct SignatureStart {
+    name: String,
+    kind: SignatureKind,
+}
+
+fn identifier_prefix(token: &str) -> String {
+    token
+        .chars()
+        .take_while(|ch| ch.is_alphanumeric() || *ch == '_' || *ch == '$')
+        .collect()
+}
+
+fn is_fn_prefix_token(token: &str) -> bool {
+    matches!(
+        token,
+        "pub" | "async" | "unsafe" | "const" | "extern" | "default" | "export" | "declare"
+    ) || token.starts_with("pub(")
+}
+
+fn arrow_start(code: &[String], start: usize) -> Option<String> {
+    let text = code[start].trim();
+    let stripped = strip_visibility(text);
+    let rest = ["const ", "let ", "var "]
+        .iter()
+        .find_map(|prefix| stripped.strip_prefix(prefix))?;
+    let name_len = rest
+        .find(|ch: char| !(ch.is_alphanumeric() || ch == '_' || ch == '$'))
+        .unwrap_or(rest.len());
+    let name = &rest[..name_len];
+    if name.is_empty() {
+        return None;
+    }
+    let equal = rest[name_len..].find('=')? + name_len;
+    let after = rest[equal + 1..].trim_start();
+    let after = after
+        .strip_prefix("async ")
+        .map(str::trim_start)
+        .unwrap_or(after);
+    if !after.starts_with('(') {
+        return None;
+    }
+    let line = &code[start];
+    let text_start = line.find(text)?;
+    let paren_start = text_start + (text.len() - after.len());
+
+    let mut depth = 0isize;
+    let mut close = None;
+    for (line_index, source) in code.iter().enumerate().skip(start) {
+        let chars: Vec<char> = source.chars().collect();
+        let begin = if line_index == start { paren_start } else { 0 };
+        for (char_index, ch) in chars.iter().enumerate().skip(begin) {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth <= 0 {
+                        close = Some((line_index, char_index));
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if close.is_some() {
+            break;
+        }
+    }
+    let (mut line_index, mut char_index) = close?;
+    let mut chars: Vec<char> = code[line_index].chars().collect();
+    char_index += 1;
+    loop {
+        if char_index >= chars.len() {
+            line_index += 1;
+            if line_index >= code.len() {
+                return None;
+            }
+            chars = code[line_index].chars().collect();
+            char_index = 0;
+            continue;
+        }
+        let ch = chars[char_index];
+        if ch.is_whitespace() {
+            char_index += 1;
+            continue;
+        }
+        if ch == '=' && chars.get(char_index + 1) == Some(&'>') {
+            return Some(name.to_string());
+        }
+        if matches!(ch, ';' | '{' | '}' | '=') {
+            return None;
+        }
+        char_index += 1;
+    }
+}
+
+fn signature_start(code: &[String], start: usize) -> Option<SignatureStart> {
+    let text = code[start].trim();
+    let tokens: Vec<&str> = text.split_whitespace().collect();
+    for (index, token) in tokens.iter().enumerate() {
+        let kind = match *token {
+            "fn" => SignatureKind::Fn,
+            "function" => SignatureKind::Function,
+            _ => continue,
+        };
+        if !tokens[..index]
+            .iter()
+            .all(|token| is_fn_prefix_token(token))
+        {
+            continue;
+        }
+        let name = tokens
+            .get(index + 1)
+            .map(|token| identifier_prefix(token))
+            .unwrap_or_default();
+        if name.is_empty() {
+            continue;
+        }
+        return Some(SignatureStart { name, kind });
+    }
+    arrow_start(code, start).map(|name| SignatureStart {
+        name,
+        kind: SignatureKind::Arrow,
+    })
+}
+
+fn scan_signature(
+    lines: &mut [SyntaxLine],
+    code: &[String],
+    start: usize,
+    signature: usize,
+    arrow: bool,
+) -> usize {
+    let mut paren = 0isize;
+    let mut bracket = 0isize;
+    let mut line_index = start;
+    loop {
+        let chars: Vec<char> = lines[line_index].text.chars().collect();
+        let code_chars: Vec<char> = code[line_index].chars().collect();
+        let mut ended = false;
+        let mut char_index = 0;
+        while char_index < chars.len() {
+            let is_code = lines[line_index]
+                .cells
+                .get(char_index)
+                .is_none_or(|cell| *cell == CellKind::Code);
+            let ch = code_chars.get(char_index).copied().unwrap_or(' ');
+            lines[line_index].mechanical[char_index] = true;
+            if is_code {
+                if arrow
+                    && paren <= 0
+                    && bracket <= 0
+                    && ch == '='
+                    && code_chars.get(char_index + 1) == Some(&'>')
+                {
+                    if let Some(value) = lines[line_index].mechanical.get_mut(char_index + 1) {
+                        *value = true;
+                    }
+                    ended = true;
+                    break;
+                }
+                match ch {
+                    '(' => paren += 1,
+                    ')' => paren -= 1,
+                    '[' => bracket += 1,
+                    ']' => bracket -= 1,
+                    '{' if paren <= 0 && bracket <= 0 && !arrow => {
+                        ended = true;
+                        break;
+                    }
+                    ';' if paren <= 0 && bracket <= 0 && !arrow => {
+                        ended = true;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            char_index += 1;
+        }
+        lines[line_index].signature = Some(signature);
+        if ended {
+            return line_index;
+        }
+        line_index += 1;
+        if line_index >= lines.len() {
+            return lines.len().saturating_sub(1);
+        }
+    }
+}
+
+fn associate_attributes(lines: &mut [SyntaxLine], code: &[String], refs: &[Option<DeclRef>]) {
+    let mut index = 0;
+    while index < lines.len() {
+        let Some(mut end) = attribute_end(code, index) else {
+            index += 1;
             continue;
         };
-        let begin = j;
+        let begin = index;
         loop {
-            let mut k = end;
-            while k < lines.len() && lines[k].trim().is_empty() {
-                k += 1;
+            let mut next = end;
+            while next < lines.len() && code[next].trim().is_empty() {
+                next += 1;
             }
-            if k < lines.len()
-                && let Some(next_end) = attribute_end(&lines, k)
+            if next < lines.len()
+                && let Some(next_end) = attribute_end(code, next)
             {
                 end = next_end;
                 continue;
             }
-            if k < lines.len() && declaration(lines[k].trim()).is_some() {
-                result[begin..end].fill(true);
+            if next < lines.len()
+                && let Some(target) = refs[next]
+            {
+                for line in &mut lines[begin..end] {
+                    line.mechanical.fill(true);
+                    match target {
+                        DeclRef::Whole => line.whole = true,
+                        DeclRef::Signature(signature) => line.signature = Some(signature),
+                    }
+                }
             }
             break;
         }
-        j = end;
+        index = end;
     }
+}
 
-    result
+fn paren_opens_call(chars: &[char], at: usize) -> bool {
+    let mut position = at;
+    while position > 0 && chars[position - 1].is_whitespace() {
+        position -= 1;
+    }
+    if position == 0 {
+        return false;
+    }
+    let previous = chars[position - 1];
+    if previous.is_alphanumeric() || matches!(previous, '_' | '$') {
+        let end = position;
+        let mut start = position;
+        while start > 0
+            && (chars[start - 1].is_alphanumeric() || matches!(chars[start - 1], '_' | '$'))
+        {
+            start -= 1;
+        }
+        let word: String = chars[start..end].iter().collect();
+        return !matches!(
+            word.as_str(),
+            "if" | "while"
+                | "for"
+                | "match"
+                | "return"
+                | "in"
+                | "as"
+                | "where"
+                | "let"
+                | "else"
+                | "loop"
+                | "mut"
+        );
+    }
+    matches!(previous, ')' | ']' | '>' | '!' | '?')
+}
+
+fn mark_calls(lines: &mut [SyntaxLine], code: &[String]) {
+    let mut stack: Vec<bool> = Vec::new();
+    for (index, line) in lines.iter_mut().enumerate() {
+        line.paren_depth = stack.len();
+        line.call_start = stack.iter().any(|call| *call);
+        let chars: Vec<char> = code[index].chars().collect();
+        for (at, ch) in chars.iter().enumerate() {
+            match ch {
+                '(' => stack.push(paren_opens_call(&chars, at)),
+                ')' => {
+                    stack.pop();
+                }
+                _ => {}
+            }
+        }
+        line.call_end = stack.iter().any(|call| *call);
+    }
+}
+
+impl FileSyntax {
+    pub fn parse(source: &str, language: Language) -> Self {
+        let lines_text: Vec<String> = source.lines().map(str::to_string).collect();
+        let cells = lex_lines(&lines_text, language);
+        let code = code_lines(&lines_text, &cells);
+        let mut lines: Vec<SyntaxLine> = lines_text
+            .into_iter()
+            .zip(cells)
+            .map(|(text, cells)| {
+                let length = text.chars().count();
+                SyntaxLine {
+                    text,
+                    cells,
+                    mechanical: vec![false; length],
+                    signature: None,
+                    whole: false,
+                    paren_depth: 0,
+                    call_start: false,
+                    call_end: false,
+                }
+            })
+            .collect();
+        mark_calls(&mut lines, &code);
+        let mut refs = vec![None; lines.len()];
+        let mut signatures = Vec::new();
+        let mut index = 0;
+        while index < lines.len() {
+            let trimmed = code[index].trim();
+            if trimmed.is_empty() {
+                index += 1;
+                continue;
+            }
+            if let Some(kind) = declaration_kind(trimmed) {
+                refs[index] = Some(DeclRef::Whole);
+                let last = mark_whole(&mut lines, &code, index, kind);
+                index = last + 1;
+                continue;
+            }
+            if let Some(start) = signature_start(&code, index) {
+                let signature = signatures.len();
+                let arrow = start.kind == SignatureKind::Arrow;
+                signatures.push(Signature {
+                    name: start.name,
+                    kind: start.kind,
+                    decl_line: index,
+                });
+                refs[index] = Some(DeclRef::Signature(signature));
+                let last = scan_signature(&mut lines, &code, index, signature, arrow);
+                index = last + 1;
+                continue;
+            }
+            index += 1;
+        }
+        associate_attributes(&mut lines, &code, &refs);
+        Self { lines, signatures }
+    }
 }
 
 const MAX_LCS_CELLS: usize = 4_000_000;
@@ -316,9 +908,12 @@ fn char_changes(a: &str, b: &str) -> Option<Vec<CharChange>> {
     Some(changes)
 }
 
-fn inside_call(text: &str, index: usize) -> bool {
-    let mut depth = 0isize;
-    for ch in text.chars().take(index) {
+fn inside_call(line: &SyntaxLine, index: usize) -> bool {
+    let mut depth = line.paren_depth as isize;
+    for (at, ch) in line.text.chars().take(index).enumerate() {
+        if line.cells.get(at) != Some(&CellKind::Code) {
+            continue;
+        }
         match ch {
             '(' => depth += 1,
             ')' => depth -= 1,
@@ -328,19 +923,8 @@ fn inside_call(text: &str, index: usize) -> bool {
     depth > 0
 }
 
-fn inside_string(text: &str, index: usize) -> bool {
-    let mut quotes = 0usize;
-    let mut escaped = false;
-    for ch in text.chars().take(index) {
-        if escaped {
-            escaped = false;
-        } else if ch == '\\' {
-            escaped = true;
-        } else if matches!(ch, '"' | '\'' | '`') {
-            quotes += 1;
-        }
-    }
-    quotes % 2 == 1
+fn inside_string(line: &SyntaxLine, index: usize) -> bool {
+    line.cells.get(index) == Some(&CellKind::String)
 }
 
 fn digit_in_identifier(text: &str, index: usize) -> bool {
@@ -353,57 +937,253 @@ fn digit_in_identifier(text: &str, index: usize) -> bool {
         .any(|ch| ch.is_alphanumeric() || matches!(ch, '_' | '$'))
 }
 
-fn field_char(text: &str, index: usize, ch: char) -> bool {
+fn field_char(line: &SyntaxLine, index: usize, ch: char) -> bool {
     if ch == '.' {
         return true;
     }
     if ch.is_ascii_digit() {
-        return digit_in_identifier(text, index) || inside_string(text, index);
+        return digit_in_identifier(&line.text, index) || inside_string(line, index);
     }
     ch.is_alphanumeric() || matches!(ch, '_' | '$')
 }
 
-fn argument_char(text: &str, index: usize, ch: char) -> bool {
+fn argument_char(line: &SyntaxLine, index: usize, ch: char) -> bool {
     if ch.is_ascii_digit() {
-        return digit_in_identifier(text, index)
-            || inside_call(text, index)
-            || inside_string(text, index);
+        return digit_in_identifier(&line.text, index)
+            || inside_call(line, index)
+            || inside_string(line, index);
     }
     if ch.is_alphanumeric() || matches!(ch, '_' | '$') {
-        return inside_call(text, index);
+        return inside_call(line, index);
+    }
+    if ch == '(' {
+        return true;
     }
     matches!(
         ch,
-        '.' | ',' | '\'' | '"' | '`' | ':' | '#' | '@' | '/' | ' '
-    ) && inside_call(text, index)
+        '.' | ',' | '\'' | '"' | '`' | ':' | '#' | '@' | '/' | ' ' | '&' | '(' | ')'
+    ) && inside_call(line, index)
 }
 
-fn pair_is(removed: &str, added: &str, rule: fn(&str, usize, char) -> bool) -> bool {
-    char_changes(removed, added).is_some_and(|changes| {
+fn argument_line(line: &SyntaxLine) -> bool {
+    !line.text.trim().is_empty()
+        && line
+            .text
+            .chars()
+            .enumerate()
+            .all(|(at, ch)| argument_char(line, at, ch))
+}
+
+fn pair_accepts(old: &SyntaxLine, new: &SyntaxLine, mechanical: bool) -> bool {
+    char_changes(&old.text, &new.text).is_some_and(|changes| {
         changes.into_iter().all(|change| {
-            change.removed.is_none_or(|(at, ch)| rule(removed, at, ch))
-                && change.added.is_none_or(|(at, ch)| rule(added, at, ch))
+            let removed_ok = change.removed.is_none_or(|(at, ch)| {
+                (mechanical && old.mechanical.get(at).copied().unwrap_or(false))
+                    || argument_char(old, at, ch)
+                    || field_char(old, at, ch)
+            });
+            let added_ok = change.added.is_none_or(|(at, ch)| {
+                (mechanical && new.mechanical.get(at).copied().unwrap_or(false))
+                    || argument_char(new, at, ch)
+                    || field_char(new, at, ch)
+            });
+            removed_ok && added_ok
         })
     })
 }
 
-pub fn decide(group: &Group, source: &str) -> Decision {
-    let declared = declaration_lines(source);
-    let added: Vec<bool> = group
-        .added
-        .iter()
-        .enumerate()
-        .map(|(index, text)| {
-            let at = group.new_start + index;
-            let is_declaration = declared.get(at.saturating_sub(1)).copied().unwrap_or(false);
-            // NOTE: declaration text is not compared; the compiler checks it.
-            text.trim().is_empty()
-                || is_declaration
-                || group.removed.get(index).is_some_and(|old| {
-                    pair_is(old, text, argument_char) || pair_is(old, text, field_char)
-                })
-        })
+fn line_similarity(left: &str, right: &str) -> usize {
+    let left: Vec<char> = left.trim().chars().collect();
+    let right: Vec<char> = right.trim().chars().collect();
+    if left.is_empty() || right.is_empty() {
+        return 0;
+    }
+    if left == right {
+        return 1000;
+    }
+    let longest = left.len().max(right.len());
+    if left.len().saturating_mul(right.len()) > MAX_LCS_CELLS {
+        return 0;
+    }
+    let mut dp = vec![0usize; right.len() + 1];
+    for &a in &left {
+        let mut diagonal = 0;
+        for j in 1..=right.len() {
+            let previous = dp[j];
+            if a == right[j - 1] {
+                dp[j] = diagonal + 1;
+            } else if dp[j - 1] > dp[j] {
+                dp[j] = dp[j - 1];
+            }
+            diagonal = previous;
+        }
+    }
+    let common = dp[right.len()];
+    if common * 10 < longest * 3 {
+        0
+    } else {
+        common * 1000 / longest
+    }
+}
+
+fn align_lines(old: &[String], new: &[String]) -> (Vec<Option<usize>>, Vec<Option<usize>>) {
+    let rows = old.len();
+    let columns = new.len();
+    let mut weights = vec![vec![0usize; columns]; rows];
+    let mut score = vec![vec![0usize; columns + 1]; rows + 1];
+    for row in 0..rows {
+        for column in 0..columns {
+            let weight = line_similarity(&old[row], &new[column]);
+            weights[row][column] = weight;
+            let mut best = score[row][column + 1].max(score[row + 1][column]);
+            if weight > 0 {
+                best = best.max(score[row][column] + weight);
+            }
+            score[row + 1][column + 1] = best;
+        }
+    }
+    let mut old_to_new = vec![None; rows];
+    let mut new_to_old = vec![None; columns];
+    let mut row = rows;
+    let mut column = columns;
+    while row > 0 || column > 0 {
+        if row > 0
+            && column > 0
+            && weights[row - 1][column - 1] > 0
+            && score[row][column] == score[row - 1][column - 1] + weights[row - 1][column - 1]
+        {
+            old_to_new[row - 1] = Some(column - 1);
+            new_to_old[column - 1] = Some(row - 1);
+            row -= 1;
+            column -= 1;
+        } else if row > 0 && score[row][column] == score[row - 1][column] {
+            row -= 1;
+        } else {
+            column -= 1;
+        }
+    }
+    let leftover_old: Vec<usize> = (0..rows)
+        .filter(|index| old_to_new[*index].is_none())
         .collect();
+    let leftover_new: Vec<usize> = (0..columns)
+        .filter(|index| new_to_old[*index].is_none())
+        .collect();
+    if leftover_old.len() == leftover_new.len() {
+        for (old_index, new_index) in leftover_old.into_iter().zip(leftover_new) {
+            old_to_new[old_index] = Some(new_index);
+            new_to_old[new_index] = Some(old_index);
+        }
+    }
+    (old_to_new, new_to_old)
+}
+
+fn signature_matches(
+    old: &FileSyntax,
+    old_line: &SyntaxLine,
+    new: &FileSyntax,
+    new_line: &SyntaxLine,
+) -> bool {
+    let (Some(old_index), Some(new_index)) = (old_line.signature, new_line.signature) else {
+        return false;
+    };
+    let Some(old_signature) = old.signatures.get(old_index) else {
+        return false;
+    };
+    let Some(new_signature) = new.signatures.get(new_index) else {
+        return false;
+    };
+    old_signature.name == new_signature.name && old_signature.kind == new_signature.kind
+}
+
+pub fn decide(group: &Group, source: &SourcePair) -> Decision {
+    let anchor_index = if group.removed.is_empty() {
+        group.old_start.checked_sub(1)
+    } else if group.old_start > 0 {
+        Some(group.old_start + group.removed.len() - 2)
+    } else {
+        None
+    };
+    let anchor_call = anchor_index
+        .and_then(|index| source.old.lines.get(index))
+        .is_some_and(|line| line.call_end);
+    let (old_to_new, new_to_old) = align_lines(&group.removed, &group.added);
+    let mut open_call = false;
+    let mut group_call = false;
+    let mut added = Vec::with_capacity(group.added.len());
+    for (index, text) in group.added.iter().enumerate() {
+        let new_index = (group.new_start + index).saturating_sub(1);
+        if text.trim().is_empty() {
+            added.push(true);
+            continue;
+        }
+        let Some(new_line) = source.new.lines.get(new_index) else {
+            added.push(false);
+            continue;
+        };
+        if new_line.whole {
+            added.push(true);
+            continue;
+        }
+        if new_line.signature.is_some() && new_line.has_mechanical() {
+            let accepted = if let Some(old_position) = new_to_old[index]
+                && let Some(old_line) = source.old.lines.get(
+                    group
+                        .old_start
+                        .saturating_add(old_position)
+                        .saturating_sub(1),
+                ) {
+                if signature_matches(&source.old, old_line, &source.new, new_line) {
+                    pair_accepts(old_line, new_line, true)
+                } else {
+                    pair_accepts(old_line, new_line, false)
+                }
+            } else if let Some(new_signature) = new_line
+                .signature
+                .and_then(|signature| source.new.signatures.get(signature))
+            {
+                new_signature.decl_line != new_index
+                    && anchor_index
+                        .and_then(|anchor| source.old.lines.get(anchor))
+                        .is_some_and(|old_line| {
+                            signature_matches(&source.old, old_line, &source.new, new_line)
+                        })
+            } else {
+                false
+            };
+            added.push(accepted);
+            continue;
+        }
+        if let Some(old_position) = new_to_old[index]
+            && let Some(old_line) = source.old.lines.get(
+                group
+                    .old_start
+                    .saturating_add(old_position)
+                    .saturating_sub(1),
+            )
+        {
+            let mut accepted = pair_accepts(old_line, new_line, false);
+            if !accepted && group_call && old_line.text.trim() == new_line.text.trim() {
+                accepted = true;
+            }
+            if accepted {
+                if new_line.call_start || new_line.call_end {
+                    group_call = true;
+                }
+                open_call = new_line.call_end;
+            }
+            added.push(accepted);
+            continue;
+        }
+        let continuation = new_line.call_start && argument_line(new_line);
+        let in_existing_call = open_call || (group.removed.is_empty() && anchor_call);
+        if continuation && in_existing_call {
+            group_call = true;
+            open_call = new_line.call_end;
+            added.push(true);
+            continue;
+        }
+        added.push(false);
+    }
 
     // NOTE: a group with added lines is a replacement; its removed lines are not deletions.
     let whole_replacement = !group.added.is_empty()
@@ -417,7 +1197,7 @@ pub fn decide(group: &Group, source: &str) -> Decision {
             group.added.is_empty()
                 || old.trim().is_empty()
                 || whole_replacement
-                || (index < group.added.len() && added[index])
+                || old_to_new[index].is_some_and(|new_index| added[new_index])
         })
         .collect();
 
@@ -508,24 +1288,34 @@ pub fn apply(root: &Path, accepted: &[(Group, Decision)]) -> Result<(), AppError
     let mut files: BTreeMap<&str, FileEdit> = BTreeMap::new();
     for (group, decision) in accepted {
         let edit = files.entry(&group.file).or_default();
-        for index in 0..group.removed.len() {
+        let (old_to_new, new_to_old) = align_lines(&group.removed, &group.added);
+        for (index, paired) in old_to_new.iter().enumerate() {
             let at = group.old_start + index;
             if decision.removed.get(index).copied().unwrap_or(false) {
                 edit.remove.insert(at);
-            }
-            if decision.added.get(index).copied().unwrap_or(false) {
-                edit.replace.insert(at, group.added[index].clone());
+                if let Some(new_index) = *paired
+                    && decision.added.get(new_index).copied().unwrap_or(false)
+                {
+                    edit.replace.insert(at, group.added[new_index].clone());
+                }
             }
         }
-        let anchor = if group.removed.is_empty() {
+        let fallback = if group.removed.is_empty() {
             group.old_start
         } else {
-            group.old_start + group.removed.len() - 1
+            group.old_start.saturating_sub(1)
         };
-        for (index, text) in group.added.iter().enumerate().skip(group.removed.len()) {
-            if decision.added.get(index).copied().unwrap_or(false) {
-                edit.insert.entry(anchor).or_default().push(text.clone());
+        for (index, text) in group.added.iter().enumerate() {
+            if !decision.added.get(index).copied().unwrap_or(false) || new_to_old[index].is_some() {
+                continue;
             }
+            let anchor = (0..index)
+                .rev()
+                .find_map(|previous| {
+                    new_to_old[previous].map(|position| group.old_start + position)
+                })
+                .unwrap_or(fallback);
+            edit.insert.entry(anchor).or_default().push(text.clone());
         }
         if group.deleted && decision.removed.iter().all(|take| *take) {
             edit.delete_file = true;
@@ -576,8 +1366,37 @@ mod tests {
         )
     }
 
+    fn declaration_lines(source: &str) -> Vec<bool> {
+        declaration_lines_with(source, Language::Rust)
+    }
+
+    fn declaration_lines_with(source: &str, language: Language) -> Vec<bool> {
+        FileSyntax::parse(source, language)
+            .lines
+            .iter()
+            .map(|line| !line.mechanical.is_empty() && line.mechanical.iter().all(|value| *value))
+            .collect()
+    }
+
     fn verdict(old: &str, new: &str) -> Decision {
-        decide(&group(&replacement(old, new)), "")
+        let old_source = format!("{old}\n");
+        let new_source = format!("{new}\n");
+        let pair = SourcePair::parse(&old_source, &new_source, "a.rs");
+        decide(&group(&replacement(old, new)), &pair)
+    }
+
+    fn planned(root: &Path, worktree: &str) -> Vec<(Group, Decision)> {
+        let indexed = String::from_utf8(git_bytes(root, &["show", ":a.rs"]).unwrap()).unwrap();
+        let pair = SourcePair::parse(&indexed, worktree, "a.rs");
+        let diff = git_bytes(root, &["diff", "--unified=0", "--no-color"]).unwrap();
+        groups(&diff)
+            .unwrap()
+            .into_iter()
+            .map(|group| {
+                let decision = decide(&group, &pair);
+                (group, decision)
+            })
+            .collect()
     }
 
     fn git(root: &Path, args: &[&str]) {
@@ -746,7 +1565,8 @@ mod tests {
     #[test]
     fn pure_deletion_is_staged() {
         let diff = "diff --git a/a.rs b/a.rs\nindex 1111111..2222222 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +0,0 @@\n-if a > b {\n";
-        let decision = decide(&group(diff), "if a > b {\n");
+        let pair = SourcePair::parse("if a > b {\n", "", "a.rs");
+        let decision = decide(&group(diff), &pair);
         assert_eq!(decision.removed, [true]);
         assert_eq!(decision.added, Vec::<bool>::new());
     }
@@ -772,13 +1592,15 @@ mod tests {
     fn blank_addition_is_staged() {
         let diff = "diff --git a/a.rs b/a.rs\nindex 1111111..2222222 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -0,0 +2 @@\n+\n";
         let source = "fn a() {}\n\nfn b() {}\n";
-        assert_eq!(decide(&group(diff), source).added, [true]);
+        let pair = SourcePair::parse("", source, "a.rs");
+        assert_eq!(decide(&group(diff), &pair).added, [true]);
     }
 
     #[test]
     fn blank_replacement_in_mixed_group_is_staged() {
         let diff = "diff --git a/a.rs b/a.rs\nindex 1111111..2222222 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -1,2 +1,2 @@\n-\n-if a > b {\n+if a < b {\n";
-        let decision = decide(&group(diff), "if a < b {\n");
+        let pair = SourcePair::parse("\nif a > b {\n", "if a < b {\n", "a.rs");
+        let decision = decide(&group(diff), &pair);
         assert_eq!(decision.removed, [true, false]);
         assert_eq!(decision.added, [false]);
     }
@@ -786,14 +1608,16 @@ mod tests {
     #[test]
     fn pure_addition_is_skipped() {
         let diff = "diff --git a/a.rs b/a.rs\nindex 1111111..2222222 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -0,0 +1 @@\n+let x = 1;\n";
-        assert_eq!(decide(&group(diff), "let x = 1;\n").added, [false]);
+        let pair = SourcePair::parse("", "let x = 1;\n", "a.rs");
+        assert_eq!(decide(&group(diff), &pair).added, [false]);
     }
 
     #[test]
     fn import_addition_is_staged() {
         let diff = "diff --git a/a.rs b/a.rs\nindex 1111111..2222222 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -0,0 +2 @@\n+    new::{ b ( c ) },\n";
         let source = "use crate::{\n    new::{ b ( c ) },\n    keep,\n};\n";
-        assert_eq!(decide(&group(diff), source).added, [true]);
+        let pair = SourcePair::parse("", source, "a.rs");
+        assert_eq!(decide(&group(diff), &pair).added, [true]);
     }
 
     #[test]
@@ -807,15 +1631,7 @@ mod tests {
         let worktree = "interface Props {\n    projects: Project[];\n    client?: string;\n    actor?: string;\n}\n\nlet x = 1;\n";
         std::fs::write(root.join("a.rs"), worktree).unwrap();
 
-        let diff = git_bytes(&root, &["diff", "--unified=0", "--no-color"]).unwrap();
-        let planned: Vec<(Group, Decision)> = groups(&diff)
-            .unwrap()
-            .into_iter()
-            .map(|group| {
-                let decision = decide(&group, worktree);
-                (group, decision)
-            })
-            .collect();
+        let planned = planned(&root, worktree);
         apply(&root, &planned).unwrap();
         assert_eq!(staged(&root, "a.rs"), worktree);
 
@@ -832,15 +1648,7 @@ mod tests {
         let worktree = "export interface ActivityView {\n\tsource: string;\n\tclient: string;\n}\n\nlet x = 1;\n";
         std::fs::write(root.join("a.rs"), worktree).unwrap();
 
-        let diff = git_bytes(&root, &["diff", "--unified=0", "--no-color"]).unwrap();
-        let planned: Vec<(Group, Decision)> = groups(&diff)
-            .unwrap()
-            .into_iter()
-            .map(|group| {
-                let decision = decide(&group, worktree);
-                (group, decision)
-            })
-            .collect();
+        let planned = planned(&root, worktree);
         apply(&root, &planned).unwrap();
         assert_eq!(staged(&root, "a.rs"), worktree);
 
@@ -848,15 +1656,7 @@ mod tests {
     }
 
     fn stage_all(root: &Path, worktree: &str) -> String {
-        let diff = git_bytes(root, &["diff", "--unified=0", "--no-color"]).unwrap();
-        let planned: Vec<(Group, Decision)> = groups(&diff)
-            .unwrap()
-            .into_iter()
-            .map(|group| {
-                let decision = decide(&group, worktree);
-                (group, decision)
-            })
-            .collect();
+        let planned = planned(root, worktree);
         apply(root, &planned).unwrap();
         staged(root, "a.rs")
     }
@@ -971,15 +1771,7 @@ mod tests {
         let worktree = "let {\n    projects,\n    activeProject,\n    actor = $bindable(\"\"),\n}: Props = $props();\n\nlet x = 1;\n";
         std::fs::write(root.join("a.rs"), worktree).unwrap();
 
-        let diff = git_bytes(&root, &["diff", "--unified=0", "--no-color"]).unwrap();
-        let planned: Vec<(Group, Decision)> = groups(&diff)
-            .unwrap()
-            .into_iter()
-            .map(|group| {
-                let decision = decide(&group, worktree);
-                (group, decision)
-            })
-            .collect();
+        let planned = planned(&root, worktree);
         apply(&root, &planned).unwrap();
         assert_eq!(staged(&root, "a.rs"), worktree);
 
@@ -997,15 +1789,7 @@ mod tests {
         let worktree = "type Props = {\n    client: string;\n    actor: string;\n};\n\nconst f = ({ client, actor }: Props) => client;\n";
         std::fs::write(root.join("a.rs"), worktree).unwrap();
 
-        let diff = git_bytes(&root, &["diff", "--unified=0", "--no-color"]).unwrap();
-        let planned: Vec<(Group, Decision)> = groups(&diff)
-            .unwrap()
-            .into_iter()
-            .map(|group| {
-                let decision = decide(&group, worktree);
-                (group, decision)
-            })
-            .collect();
+        let planned = planned(&root, worktree);
         apply(&root, &planned).unwrap();
         assert_eq!(staged(&root, "a.rs"), worktree);
 
@@ -1022,18 +1806,68 @@ mod tests {
         let expected = "fn main() {\n    record_request(\n        &db,\n        &record(\n            \"attachments_add\",\n            json!({\"title\": \"visible\"}),\n        ),\n    )\n}\n";
         std::fs::write(root.join("a.rs"), expected).unwrap();
 
-        let diff = git_bytes(&root, &["diff", "--unified=0", "--no-color"]).unwrap();
-        let planned: Vec<(Group, Decision)> = groups(&diff)
-            .unwrap()
-            .into_iter()
-            .map(|group| {
-                let decision = decide(&group, expected);
-                (group, decision)
-            })
-            .collect();
+        let planned = planned(&root, expected);
         apply(&root, &planned).unwrap();
         assert_eq!(staged(&root, "a.rs"), expected);
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn expanded_call_with_added_argument_is_staged() {
+        let root = repo("expanded-call");
+        let base = "async fn run() {\n    let outcome = restore_snapshot_offline(&source, &db_path, &dir.join(\"backups\"), at(4))\n        .await\n        .unwrap();\n    let tail = 1;\n}\n";
+        std::fs::write(root.join("a.rs"), base).unwrap();
+        git(&root, &["add", "a.rs"]);
+        git(&root, &["commit", "-qm", "base"]);
+        let worktree = "async fn run() {\n    let outcome = restore_snapshot_offline(\n        &source,\n        &db_path,\n        &dir.join(\"backups\"),\n        at(4),\n        &crate::test_support::admin_grant(),\n    )\n        .await\n        .unwrap();\n    let tail = 2;\n}\n";
+        std::fs::write(root.join("a.rs"), worktree).unwrap();
+        let expected = "async fn run() {\n    let outcome = restore_snapshot_offline(\n        &source,\n        &db_path,\n        &dir.join(\"backups\"),\n        at(4),\n        &crate::test_support::admin_grant(),\n    )\n        .await\n        .unwrap();\n    let tail = 1;\n}\n";
+
+        assert_eq!(stage_all(&root, worktree), expected);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn reindented_call_chain_with_added_argument_is_staged() {
+        let root = repo("reindented-call-chain");
+        let base = "async fn run() {\n    let outcome = restore_snapshot_offline(&source, &db_path, &dir.join(\"backups\"), at(4))\n            .await\n            .unwrap();\n    let tail = 1;\n}\n";
+        std::fs::write(root.join("a.rs"), base).unwrap();
+        git(&root, &["add", "a.rs"]);
+        git(&root, &["commit", "-qm", "base"]);
+        let worktree = "async fn run() {\n    let outcome = restore_snapshot_offline(\n            &source,\n            &db_path,\n            &dir.join(\"backups\"),\n            at(4),\n            &crate::test_support::admin_grant(),\n        )\n        .await\n        .unwrap();\n    let tail = 2;\n}\n";
+        std::fs::write(root.join("a.rs"), worktree).unwrap();
+        let expected = "async fn run() {\n    let outcome = restore_snapshot_offline(\n            &source,\n            &db_path,\n            &dir.join(\"backups\"),\n            at(4),\n            &crate::test_support::admin_grant(),\n        )\n        .await\n        .unwrap();\n    let tail = 1;\n}\n";
+
+        assert_eq!(stage_all(&root, worktree), expected);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn inserted_multiline_call_argument_is_staged() {
+        let root = repo("inserted-call-argument");
+        let base = "fn run() {\n    restore_snapshot_offline(\n        &source,\n        &db_path,\n        at(4),\n    );\n}\n";
+        std::fs::write(root.join("a.rs"), base).unwrap();
+        git(&root, &["add", "a.rs"]);
+        git(&root, &["commit", "-qm", "base"]);
+        let worktree = "fn run() {\n    restore_snapshot_offline(\n        &source,\n        &db_path,\n        at(4),\n        &crate::test_support::admin_grant(),\n    );\n}\n";
+        std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+        assert_eq!(stage_all(&root, worktree), worktree);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn new_multiline_call_is_not_staged() {
+        let root = repo("new-multiline-call");
+        let base = "fn run() {\n    let tail = 1;\n}\n";
+        std::fs::write(root.join("a.rs"), base).unwrap();
+        git(&root, &["add", "a.rs"]);
+        git(&root, &["commit", "-qm", "base"]);
+        let worktree = "fn run() {\n    restore_snapshot_offline(\n        &source,\n        &db_path,\n        at(4),\n    );\n    let tail = 1;\n}\n";
+        std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+        assert_eq!(stage_all(&root, worktree), base);
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1047,15 +1881,7 @@ mod tests {
         let worktree = "fn main() {\n    if a < b {\n    }\n}\n";
         std::fs::write(root.join("a.rs"), worktree).unwrap();
 
-        let diff = git_bytes(&root, &["diff", "--unified=0", "--no-color"]).unwrap();
-        let planned: Vec<(Group, Decision)> = groups(&diff)
-            .unwrap()
-            .into_iter()
-            .map(|group| {
-                let decision = decide(&group, worktree);
-                (group, decision)
-            })
-            .collect();
+        let planned = planned(&root, worktree);
         apply(&root, &planned).unwrap();
 
         let index = staged(&root, "a.rs");
@@ -1067,7 +1893,10 @@ mod tests {
     #[test]
     fn collapsed_call_is_not_a_deletion() {
         let diff = "diff --git a/a.rs b/a.rs\nindex 1111111..2222222 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -2,3 +2 @@\n-    let mut query = QueryBuilder::<Sqlite>::new(\n-        \"SELECT created_at FROM activity\",\n-    );\n+    let mut query = QueryBuilder::<Sqlite>::new(activity_columns());\n";
-        let decision = decide(&group(diff), "");
+        let old = "fn build() {\n    let mut query = QueryBuilder::<Sqlite>::new(\n        \"SELECT created_at FROM activity\",\n    );\n}\n";
+        let new = "fn build() {\n    let mut query = QueryBuilder::<Sqlite>::new(activity_columns());\n}\n";
+        let pair = SourcePair::parse(old, new, "a.rs");
+        let decision = decide(&group(diff), &pair);
         assert_eq!(decision.removed, [false, false, false]);
         assert_eq!(decision.added, [false]);
     }
@@ -1082,14 +1911,9 @@ mod tests {
         let worktree = "fn build() {\n    let mut query = QueryBuilder::<Sqlite>::new(activity_columns());\n}\n";
         std::fs::write(root.join("a.rs"), worktree).unwrap();
 
-        let diff = git_bytes(&root, &["diff", "--unified=0", "--no-color"]).unwrap();
-        let planned: Vec<(Group, Decision)> = groups(&diff)
-            .unwrap()
+        let planned: Vec<(Group, Decision)> = planned(&root, worktree)
             .into_iter()
-            .filter_map(|group| {
-                let decision = decide(&group, worktree);
-                decision.any().then_some((group, decision))
-            })
+            .filter(|(_, decision)| decision.any())
             .collect();
         assert!(planned.is_empty());
         apply(&root, &planned).unwrap();
@@ -1108,14 +1932,9 @@ mod tests {
         let worktree = "fn main() {\n    if a < b {\n        let x = 2;\n    }\n}\n";
         std::fs::write(root.join("a.rs"), worktree).unwrap();
 
-        let diff = git_bytes(&root, &["diff", "--unified=0", "--no-color"]).unwrap();
-        let planned: Vec<(Group, Decision)> = groups(&diff)
-            .unwrap()
+        let planned: Vec<(Group, Decision)> = planned(&root, worktree)
             .into_iter()
-            .filter_map(|group| {
-                let decision = decide(&group, worktree);
-                decision.any().then_some((group, decision))
-            })
+            .filter(|(_, decision)| decision.any())
             .collect();
         assert!(planned.is_empty());
         apply(&root, &planned).unwrap();
@@ -1133,11 +1952,109 @@ mod tests {
     }
 
     #[test]
+    fn multiline_function_signature_is_declared_and_body_is_not() {
+        let source = "#[inline]\npub async fn load<T>(\n    input: &T,\n) -> Result<T>\nwhere\n    T: Clone,\n{\n    input.clone()\n}\n\nfn trait_method();\n";
+        assert_eq!(
+            declaration_lines(source),
+            vec![
+                true, true, true, true, true, true, true, false, false, false, true
+            ]
+        );
+    }
+
+    #[test]
+    fn scanner_ignores_delimiters_in_strings_and_comments() {
+        let script = "function route(path = \"{)\") {\n    do_work(path);\n}\n";
+        assert_eq!(
+            declaration_lines_with(script, Language::Script),
+            vec![true, false, false]
+        );
+        let rust = "fn label() -> &'static str {\n    // }\n    r#\"{\"#\n}\n";
+        assert_eq!(declaration_lines(rust), vec![true, false, false, false]);
+    }
+
+    #[test]
+    fn signature_parameter_and_body_argument_are_staged_together() {
+        let root = repo("signature-parameter");
+        let base = "pub async fn read_attachment_file(\n    db: &Db,\n    media_dir: &Path,\n    id: &AttachmentId,\n) -> Result<AttachmentContents> {\n    if a > b {\n        read_stored(db, media_dir, id, false).await\n    }\n}\n";
+        std::fs::write(root.join("a.rs"), base).unwrap();
+        git(&root, &["add", "a.rs"]);
+        git(&root, &["commit", "-qm", "base"]);
+        let worktree = "pub async fn read_attachment_file(\n    db: &Db,\n    media_dir: &Path,\n    id: &AttachmentId,\n    scope: &ReadScope,\n) -> Result<AttachmentContents> {\n    if a < b {\n        read_stored(db, media_dir, id, false, scope).await\n    }\n}\n";
+        std::fs::write(root.join("a.rs"), worktree).unwrap();
+        let expected = "pub async fn read_attachment_file(\n    db: &Db,\n    media_dir: &Path,\n    id: &AttachmentId,\n    scope: &ReadScope,\n) -> Result<AttachmentContents> {\n    if a > b {\n        read_stored(db, media_dir, id, false, scope).await\n    }\n}\n";
+
+        assert_eq!(stage_all(&root, worktree), expected);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn single_line_signature_change_is_staged_and_body_change_is_not() {
+        let root = repo("single-line-signature");
+        let base = "fn compute(a: u32) -> u32 { a + 1 }\n";
+        std::fs::write(root.join("a.rs"), base).unwrap();
+        git(&root, &["add", "a.rs"]);
+        git(&root, &["commit", "-qm", "base"]);
+        let worktree = "fn compute(a: u32, b: u32) -> u32 { a + 1 }\n";
+        std::fs::write(root.join("a.rs"), worktree).unwrap();
+        assert_eq!(stage_all(&root, worktree), worktree);
+
+        let mixed = "fn compute(a: u32, b: u32) -> u32 { a + 2 }\n";
+        std::fs::write(root.join("a.rs"), mixed).unwrap();
+        assert_eq!(stage_all(&root, mixed), worktree);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn new_function_after_trait_method_is_not_staged() {
+        let root = repo("new-function-after-trait");
+        let base = "trait T {\n    fn old();\n}\n";
+        std::fs::write(root.join("a.rs"), base).unwrap();
+        git(&root, &["add", "a.rs"]);
+        git(&root, &["commit", "-qm", "base"]);
+        let worktree = "trait T {\n    fn old();\n    fn new(\n        a: u32,\n    ) {\n        todo!();\n    }\n}\n";
+        std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+        assert_eq!(stage_all(&root, worktree), base);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn arrow_parameter_addition_is_staged() {
+        let root = repo("arrow-parameter");
+        let base = "const read = (\n    client: string,\n) => client;\n";
+        std::fs::write(root.join("a.rs"), base).unwrap();
+        git(&root, &["add", "a.rs"]);
+        git(&root, &["commit", "-qm", "base"]);
+        let worktree = "const read = (\n    client: string,\n    role: string,\n) => client;\n";
+        std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+        assert_eq!(stage_all(&root, worktree), worktree);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn new_arrow_function_is_not_staged() {
+        let root = repo("new-arrow");
+        let base = "const keep = 1;\n";
+        std::fs::write(root.join("a.rs"), base).unwrap();
+        git(&root, &["add", "a.rs"]);
+        git(&root, &["commit", "-qm", "base"]);
+        let worktree = "const keep = 1;\nconst read = (\n    client: string,\n) => client;\n";
+        std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+        assert_eq!(stage_all(&root, worktree), base);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn char_changes_refuses_huge_lines() {
         let left = "a".repeat(3000);
         let right = "b".repeat(3000);
         assert!(char_changes(&left, &right).is_none());
-        assert!(!pair_is(&left, &right, field_char));
+        let old = FileSyntax::parse(&left, Language::Rust);
+        let new = FileSyntax::parse(&right, Language::Rust);
+        assert!(!pair_accepts(&old.lines[0], &new.lines[0], true));
     }
 
     #[test]

@@ -1,10 +1,12 @@
+use std::collections::BTreeMap;
+
 use clap::Args;
 use tracing::info;
 
 use crate::{
     error::AppError,
-    git_util::{RepoPaths, git_bytes},
-    staging,
+    git_util::{RepoPaths, git_bytes, read_staged_bytes},
+    staging::{self, SourcePair},
 };
 
 #[derive(Args, Debug)]
@@ -28,11 +30,24 @@ pub fn command_auto(args: &AutoArgs) -> Result<(), AppError> {
     )?;
     let groups = staging::groups(&diff)?;
 
+    let mut sources: BTreeMap<String, SourcePair> = BTreeMap::new();
+    for group in &groups {
+        if !sources.contains_key(&group.file) {
+            let worktree = std::fs::read_to_string(paths.root.join(&group.file))?;
+            let indexed = read_staged_bytes(&paths.root, &group.file)?
+                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                .unwrap_or_default();
+            sources.insert(
+                group.file.clone(),
+                SourcePair::parse(&indexed, &worktree, &group.file),
+            );
+        }
+    }
+
     let mut accepted = Vec::new();
     let mut skipped = 0usize;
     for group in &groups {
-        let source = std::fs::read_to_string(paths.root.join(&group.file))?;
-        let decision = staging::decide(group, &source);
+        let decision = staging::decide(group, &sources[&group.file]);
         if decision.removed.iter().any(|take| *take) {
             info!(
                 "Stage removals in {} at line {}",

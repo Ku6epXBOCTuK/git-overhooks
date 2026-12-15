@@ -247,9 +247,13 @@ EXIT CODE
 
   A declaration is an import, a struct or enum definition with its
   attributes and fields, an interface, a type alias, a destructuring
-  binding or a destructured function parameter. Import forms are use, mod,
-  extern crate, import, export from and require. An argument changes inside
-  a call. A field path changes only identifiers and dots, as in
+  binding, a destructured function parameter or a function signature.
+  A function signature covers attributes, modifiers, name, generics,
+  parameters, where clause and return type; its body is not a declaration.
+  A signature change of a function already in the index is staged.
+  A new function stays unstaged for review. Import forms are use, mod,
+  extern crate, import, export from and require. An argument changes
+  inside a call. A field path changes only identifiers and dots, as in
   entity.field1 -> entity.field2.field1.
 
   Other added lines stay unstaged for review.
@@ -537,6 +541,8 @@ mod tests {
             "attributes",
             "type alias",
             "destructuring",
+            "function signature",
+            "new function",
             "field path",
             "call argument",
             "rename",
