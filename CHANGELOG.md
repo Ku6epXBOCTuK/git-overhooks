@@ -2,6 +2,13 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## [v0.5.0](https://github.com/Ku6epXBOCTuK/git-overhooks/compare/a0ede60f574279e5ecc90f2ee709cc83426845d1..v0.5.0) - 2026-12-15
+#### Features
+- (**auto**) stage struct definitions with attributes - ([3f13930](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/3f13930d98a4e86322152ddb202d0b5213d29844)) - Ku6epXBOCTuK
+- (**auto**) stage mechanical hunks with goh auto - ([a0ede60](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/a0ede60f574279e5ecc90f2ee709cc83426845d1)) - Ku6epXBOCTuK
+
+- - -
+
 ## [v0.4.0](https://github.com/Ku6epXBOCTuK/git-overhooks/compare/7f223396c6479b133d050f452ffd7bb748c697e8..v0.4.0) - 2026-12-06
 #### Features
 - (**commands**) add conventional commit command - ([7f22339](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/7f223396c6479b133d050f452ffd7bb748c697e8)) - Ku6epXBOCTuK
