@@ -2,6 +2,12 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## [v0.5.1](https://github.com/Ku6epXBOCTuK/git-overhooks/compare/d7525379a35596775520c67d45cb4f52093b497f..v0.5.1) - 2026-12-15
+#### Bug Fixes
+- (**auto**) stage enum definitions and unify declaration detection - ([d752537](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/d7525379a35596775520c67d45cb4f52093b497f)) - Ku6epXBOCTuK
+
+- - -
+
 ## [v0.5.0](https://github.com/Ku6epXBOCTuK/git-overhooks/compare/a0ede60f574279e5ecc90f2ee709cc83426845d1..v0.5.0) - 2026-12-15
 #### Features
 - (**auto**) stage struct definitions with attributes - ([3f13930](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/3f13930d98a4e86322152ddb202d0b5213d29844)) - Ku6epXBOCTuK
