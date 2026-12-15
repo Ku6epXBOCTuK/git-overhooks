@@ -2,6 +2,13 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## [v0.5.2](https://github.com/Ku6epXBOCTuK/git-overhooks/compare/444b4d68e8f8cdf1b487ded9f338cb543d5ec650..v0.5.2) - 2026-12-15
+#### Bug Fixes
+- (**auto**) stage function signature changes - ([b86ff7f](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/b86ff7fc5293441c8d10d602861d28004b2d8126)) - Ku6epXBOCTuK
+- harden path, comment and staging edge cases - ([444b4d6](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/444b4d68e8f8cdf1b487ded9f338cb543d5ec650)) - Ku6epXBOCTuK
+
+- - -
+
 ## [v0.5.1](https://github.com/Ku6epXBOCTuK/git-overhooks/compare/d7525379a35596775520c67d45cb4f52093b497f..v0.5.1) - 2026-12-15
 #### Bug Fixes
 - (**auto**) stage enum definitions and unify declaration detection - ([d752537](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/d7525379a35596775520c67d45cb4f52093b497f)) - Ku6epXBOCTuK
