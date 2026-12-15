@@ -245,11 +245,11 @@ EXIT CODE
   lines, so a replacement is staged even when its lines land in different
   hunks.
 
-  A declaration is an import, a struct definition with its attributes and
-  fields, an interface, a type alias, a destructuring binding or a
-  destructured function parameter. Import forms are use, mod, extern crate,
-  import, export from and require. An argument changes inside a call. A
-  field path changes only identifiers and dots, as in
+  A declaration is an import, a struct or enum definition with its
+  attributes and fields, an interface, a type alias, a destructuring
+  binding or a destructured function parameter. Import forms are use, mod,
+  extern crate, import, export from and require. An argument changes inside
+  a call. A field path changes only identifiers and dots, as in
   entity.field1 -> entity.field2.field1.
 
   Other added lines stay unstaged for review.
@@ -520,6 +520,7 @@ mod tests {
             "empty",
             "interface",
             "struct",
+            "enum",
             "attributes",
             "type alias",
             "destructuring",

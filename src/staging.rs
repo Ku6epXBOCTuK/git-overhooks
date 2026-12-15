@@ -114,20 +114,6 @@ pub fn groups(diff: &[u8]) -> Result<Vec<Group>, AppError> {
     Ok(result)
 }
 
-fn import_start(line: &str) -> bool {
-    let text = line.trim_start();
-    if text.starts_with("mod ") || text.starts_with("pub mod ") {
-        return !text.contains('{') && text.contains(';');
-    }
-    text.starts_with("use ")
-        || text.starts_with("pub use ")
-        || text.starts_with("extern crate ")
-        || text.starts_with("import ")
-        || (text.starts_with("export ") && text.contains(" from "))
-        || (text.starts_with("const ") && text.contains("require("))
-        || text.starts_with("require(")
-}
-
 fn strip_visibility(mut text: &str) -> &str {
     if let Some(rest) = text.strip_prefix("export ") {
         text = rest;
@@ -144,19 +130,34 @@ fn strip_visibility(mut text: &str) -> &str {
     text
 }
 
-fn declaration_start(text: &str) -> bool {
-    if import_start(text) {
-        return true;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DeclarationKind {
+    Import,
+    Item,
+    Binding,
+}
+
+fn declaration(line: &str) -> Option<DeclarationKind> {
+    let line = line.trim_start();
+    let text = strip_visibility(line);
+    if text.starts_with("mod ") {
+        return (!text.contains('{') && text.contains(';')).then_some(DeclarationKind::Import);
     }
-    let text = strip_visibility(text);
-    if text.starts_with("struct ") {
-        return true;
+    if text.starts_with("use ")
+        || text.starts_with("extern crate ")
+        || text.starts_with("import ")
+        || (line.starts_with("export ") && line.contains(" from "))
+        || (text.starts_with("const ") && text.contains("require("))
+        || text.starts_with("require(")
+    {
+        return Some(DeclarationKind::Import);
     }
-    if text.starts_with("interface ") && text.contains('{') {
-        return true;
-    }
-    if text.starts_with("type ") && text.contains('=') {
-        return true;
+    if text.starts_with("struct ")
+        || text.starts_with("enum ")
+        || (text.starts_with("interface ") && text.contains('{'))
+        || (text.starts_with("type ") && text.contains('='))
+    {
+        return Some(DeclarationKind::Item);
     }
     let binding = ["let ", "const ", "var "].iter().any(|prefix| {
         text.strip_prefix(prefix)
@@ -164,7 +165,39 @@ fn declaration_start(text: &str) -> bool {
     });
     let parameter = (text.contains("({") && text.contains("=>"))
         || (text.starts_with("function ") && text.contains("({"));
-    binding || parameter
+    (binding || parameter).then_some(DeclarationKind::Binding)
+}
+
+#[derive(Debug, Clone, Copy)]
+struct OpenDeclaration {
+    kind: DeclarationKind,
+    braces: Option<usize>,
+}
+
+impl OpenDeclaration {
+    fn new(kind: DeclarationKind) -> Self {
+        Self { kind, braces: None }
+    }
+
+    fn feed(&mut self, text: &str) -> bool {
+        for ch in text.chars() {
+            match ch {
+                '{' => self.braces = Some(self.braces.unwrap_or(0) + 1),
+                '}' => {
+                    if let Some(depth) = self.braces {
+                        if depth == 1 {
+                            return false;
+                        }
+                        self.braces = Some(depth - 1);
+                    }
+                }
+                _ => {}
+            }
+        }
+        !(self.braces.is_none()
+            && (text.ends_with(';')
+                || (self.kind == DeclarationKind::Import && text.contains(" from "))))
+    }
 }
 
 fn attribute_end(lines: &[&str], start: usize) -> Option<usize> {
@@ -192,38 +225,17 @@ fn attribute_end(lines: &[&str], start: usize) -> Option<usize> {
 fn declaration_lines(source: &str) -> Vec<bool> {
     let lines: Vec<&str> = source.lines().collect();
     let mut result = vec![false; lines.len()];
-    let mut active = false;
-    let mut depth = 0isize;
-    let mut opened = false;
+    let mut open: Option<OpenDeclaration> = None;
     for (index, line) in lines.iter().enumerate() {
         let text = line.trim();
-        if !active && declaration_start(text) {
-            active = true;
-            depth = 0;
-            opened = false;
-        }
-        result[index] = active;
-        if !active {
-            continue;
-        }
-        let mut closed = false;
-        for ch in text.chars() {
-            if ch == '{' {
-                depth += 1;
-                opened = true;
-            } else if ch == '}' {
-                depth -= 1;
-                if opened && depth <= 0 {
-                    closed = true;
-                    break;
-                }
-            }
-        }
-        if closed
-            || (import_start(text) && (text.contains(';') || text.contains(" from ")))
-            || (!opened && text.ends_with(';'))
+        if open.is_none()
+            && let Some(kind) = declaration(text)
         {
-            active = false;
+            open = Some(OpenDeclaration::new(kind));
+        }
+        result[index] = open.is_some();
+        if open.as_mut().is_some_and(|current| !current.feed(text)) {
+            open = None;
         }
     }
 
@@ -245,10 +257,8 @@ fn declaration_lines(source: &str) -> Vec<bool> {
                 end = next_end;
                 continue;
             }
-            if k < lines.len() && declaration_start(lines[k].trim()) {
-                for item in result.iter_mut().take(end).skip(begin) {
-                    *item = true;
-                }
+            if k < lines.len() && declaration(lines[k].trim()).is_some() {
+                result[begin..end].fill(true);
             }
             break;
         }
@@ -378,10 +388,10 @@ pub fn decide(group: &Group, source: &str) -> Decision {
         .enumerate()
         .map(|(index, text)| {
             let at = group.new_start + index;
-            let is_import = declared.get(at.saturating_sub(1)).copied().unwrap_or(false);
-            // NOTE: import text is not compared; the compiler checks it.
+            let is_declaration = declared.get(at.saturating_sub(1)).copied().unwrap_or(false);
+            // NOTE: declaration text is not compared; the compiler checks it.
             text.trim().is_empty()
-                || is_import
+                || is_declaration
                 || group.removed.get(index).is_some_and(|old| {
                     pair_is(old, text, argument_char) || pair_is(old, text, field_char)
                 })
@@ -639,6 +649,29 @@ mod tests {
     }
 
     #[test]
+    fn enum_definition_with_attributes_is_a_declaration() {
+        let source = "#[derive(Debug, Clone, PartialEq, Eq)]\npub enum UserAction {\n    List,\n    Add { username: String },\n    Reset { username: String },\n}\n\nfn tail() {}\n";
+        assert_eq!(
+            declaration_lines(source),
+            vec![true, true, true, true, true, true, false, false]
+        );
+    }
+
+    #[test]
+    fn enum_struct_variant_fields_are_declarations() {
+        let source = "#[derive(Debug, Clone, PartialEq, Eq)]\npub enum UserAction {\n    List,\n    Add {\n        username: String,\n        admin: bool,\n    },\n    Reset {\n        username: String,\n    },\n    Grant {\n        username: String,\n        project_id: String,\n        role: String,\n    },\n    Revoke {\n        username: String,\n        project_id: String,\n    },\n    SetRole {\n        username: String,\n        admin: bool,\n    },\n}\n\nlet x = 1;\n";
+        let mut expected = vec![true; 24];
+        expected.extend([false, false]);
+        assert_eq!(declaration_lines(source), expected);
+    }
+
+    #[test]
+    fn visibility_qualified_imports_are_declarations() {
+        let source = "pub(crate) use crate::staging;\npub(crate) mod auto;\nlet x = 1;\n";
+        assert_eq!(declaration_lines(source), vec![true, true, false]);
+    }
+
+    #[test]
     fn multiline_attribute_attached_to_struct_is_a_declaration() {
         let source = "#[derive(\n    Serialize,\n)]\npub struct Health {\n    pub ok: bool,\n}\n\nlet x = 1;\n";
         assert_eq!(
@@ -838,6 +871,35 @@ mod tests {
         let worktree = "#[derive(Serialize, JsonSchema)]\n#[serde(rename_all = \"camelCase\")]\npub struct Health {\n    pub ok: bool,\n    pub version: &'static str,\n    pub instance_id: String,\n}\n\nlet tail = 2;\n";
         std::fs::write(root.join("a.rs"), worktree).unwrap();
         let expected = "#[derive(Serialize, JsonSchema)]\n#[serde(rename_all = \"camelCase\")]\npub struct Health {\n    pub ok: bool,\n    pub version: &'static str,\n    pub instance_id: String,\n}\n\nlet tail = 1;\n";
+
+        assert_eq!(stage_all(&root, worktree), expected);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn enum_definition_addition_is_staged() {
+        let root = repo("enum-addition");
+        let base = "let tail = 1;\n";
+        std::fs::write(root.join("a.rs"), base).unwrap();
+        git(&root, &["add", "a.rs"]);
+        git(&root, &["commit", "-qm", "base"]);
+        let worktree = "#[derive(Debug, Clone, PartialEq, Eq)]\npub enum UserAction {\n    List,\n    Add {\n        username: String,\n        admin: bool,\n    },\n    Reset {\n        username: String,\n    },\n    Grant {\n        username: String,\n        project_id: String,\n        role: String,\n    },\n    Revoke {\n        username: String,\n        project_id: String,\n    },\n    SetRole {\n        username: String,\n        admin: bool,\n    },\n}\n\nlet tail = 1;\n";
+        std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+        assert_eq!(stage_all(&root, worktree), worktree);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn enum_variant_changes_are_staged_and_other_changes_skipped() {
+        let root = repo("enum-changes");
+        let base = "#[derive(Debug, Clone, PartialEq, Eq)]\npub enum UserAction {\n    List,\n    Add { username: String },\n    Reset { username: String },\n}\n\nlet tail = 1;\n";
+        std::fs::write(root.join("a.rs"), base).unwrap();
+        git(&root, &["add", "a.rs"]);
+        git(&root, &["commit", "-qm", "base"]);
+        let worktree = "#[derive(Debug, Clone, PartialEq, Eq)]\npub enum UserAction {\n    List,\n    Add {\n        username: String,\n        admin: bool,\n    },\n    Reset {\n        username: String,\n    },\n}\n\nlet tail = 2;\n";
+        std::fs::write(root.join("a.rs"), worktree).unwrap();
+        let expected = "#[derive(Debug, Clone, PartialEq, Eq)]\npub enum UserAction {\n    List,\n    Add {\n        username: String,\n        admin: bool,\n    },\n    Reset {\n        username: String,\n    },\n}\n\nlet tail = 1;\n";
 
         assert_eq!(stage_all(&root, worktree), expected);
         let _ = std::fs::remove_dir_all(&root);
