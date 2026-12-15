@@ -128,11 +128,30 @@ fn import_start(line: &str) -> bool {
         || text.starts_with("require(")
 }
 
+fn strip_visibility(mut text: &str) -> &str {
+    if let Some(rest) = text.strip_prefix("export ") {
+        text = rest;
+    }
+    if let Some(rest) = text.strip_prefix("pub(") {
+        if let Some(at) = rest.find(')')
+            && let Some(rest) = rest[at + 1..].strip_prefix(' ')
+        {
+            text = rest;
+        }
+    } else if let Some(rest) = text.strip_prefix("pub ") {
+        text = rest;
+    }
+    text
+}
+
 fn declaration_start(text: &str) -> bool {
     if import_start(text) {
         return true;
     }
-    let text = text.strip_prefix("export ").unwrap_or(text);
+    let text = strip_visibility(text);
+    if text.starts_with("struct ") {
+        return true;
+    }
     if text.starts_with("interface ") && text.contains('{') {
         return true;
     }
@@ -148,19 +167,42 @@ fn declaration_start(text: &str) -> bool {
     binding || parameter
 }
 
+fn attribute_end(lines: &[&str], start: usize) -> Option<usize> {
+    if !lines[start].trim().starts_with("#[") {
+        return None;
+    }
+    let mut depth = 0isize;
+    let mut opened = false;
+    for (offset, line) in lines[start..].iter().enumerate() {
+        for ch in line.trim().chars() {
+            if ch == '[' {
+                depth += 1;
+                opened = true;
+            } else if ch == ']' {
+                depth -= 1;
+            }
+        }
+        if opened && depth <= 0 {
+            return Some(start + offset + 1);
+        }
+    }
+    Some(lines.len())
+}
+
 fn declaration_lines(source: &str) -> Vec<bool> {
-    let mut result = Vec::new();
+    let lines: Vec<&str> = source.lines().collect();
+    let mut result = vec![false; lines.len()];
     let mut active = false;
     let mut depth = 0isize;
     let mut opened = false;
-    for line in source.lines() {
+    for (index, line) in lines.iter().enumerate() {
         let text = line.trim();
         if !active && declaration_start(text) {
             active = true;
             depth = 0;
             opened = false;
         }
-        result.push(active);
+        result[index] = active;
         if !active {
             continue;
         }
@@ -184,6 +226,35 @@ fn declaration_lines(source: &str) -> Vec<bool> {
             active = false;
         }
     }
+
+    let mut j = 0;
+    while j < lines.len() {
+        let Some(mut end) = attribute_end(&lines, j) else {
+            j += 1;
+            continue;
+        };
+        let begin = j;
+        loop {
+            let mut k = end;
+            while k < lines.len() && lines[k].trim().is_empty() {
+                k += 1;
+            }
+            if k < lines.len()
+                && let Some(next_end) = attribute_end(&lines, k)
+            {
+                end = next_end;
+                continue;
+            }
+            if k < lines.len() && declaration_start(lines[k].trim()) {
+                for item in result.iter_mut().take(end).skip(begin) {
+                    *item = true;
+                }
+            }
+            break;
+        }
+        j = end;
+    }
+
     result
 }
 
@@ -550,6 +621,33 @@ mod tests {
     }
 
     #[test]
+    fn struct_definition_with_attributes_is_a_declaration() {
+        let source = "#[derive(Serialize, JsonSchema)]\n#[serde(rename_all = \"camelCase\")]\npub struct Health {\n    pub ok: bool,\n    pub app: &'static str,\n}\n\nfn tail() {}\n";
+        assert_eq!(
+            declaration_lines(source),
+            vec![true, true, true, true, true, true, false, false]
+        );
+    }
+
+    #[test]
+    fn struct_visibility_and_shapes_are_declarations() {
+        let source = "pub(crate) struct Pair(u32, String);\npub struct Unit;\nstruct Named {\n    a: u8,\n}\nlet x = 1;\n";
+        assert_eq!(
+            declaration_lines(source),
+            vec![true, true, true, true, true, false]
+        );
+    }
+
+    #[test]
+    fn multiline_attribute_attached_to_struct_is_a_declaration() {
+        let source = "#[derive(\n    Serialize,\n)]\npub struct Health {\n    pub ok: bool,\n}\n\nlet x = 1;\n";
+        assert_eq!(
+            declaration_lines(source),
+            vec![true, true, true, true, true, true, false, false]
+        );
+    }
+
+    #[test]
     fn type_alias_fields_are_declarations() {
         let source =
             "type Props = {\n    projects: Project[];\n};\n\ntype Id = string;\nlet x = 1;\n";
@@ -714,6 +812,35 @@ mod tests {
             .collect();
         apply(root, &planned).unwrap();
         staged(root, "a.rs")
+    }
+
+    #[test]
+    fn struct_definition_addition_is_staged() {
+        let root = repo("struct-addition");
+        let base = "let tail = 1;\n";
+        std::fs::write(root.join("a.rs"), base).unwrap();
+        git(&root, &["add", "a.rs"]);
+        git(&root, &["commit", "-qm", "base"]);
+        let worktree = "#[derive(Serialize, JsonSchema)]\n#[serde(rename_all = \"camelCase\")]\npub struct Health {\n    pub ok: bool,\n    pub app: &'static str,\n}\n\nlet tail = 1;\n";
+        std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+        assert_eq!(stage_all(&root, worktree), worktree);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn struct_directives_and_fields_are_staged_and_other_changes_skipped() {
+        let root = repo("struct-changes");
+        let base = "#[derive(Serialize)]\n#[serde(rename_all = \"snake_case\")]\npub struct Health {\n    pub ok: bool,\n    pub app: &'static str,\n}\n\nlet tail = 1;\n";
+        std::fs::write(root.join("a.rs"), base).unwrap();
+        git(&root, &["add", "a.rs"]);
+        git(&root, &["commit", "-qm", "base"]);
+        let worktree = "#[derive(Serialize, JsonSchema)]\n#[serde(rename_all = \"camelCase\")]\npub struct Health {\n    pub ok: bool,\n    pub version: &'static str,\n    pub instance_id: String,\n}\n\nlet tail = 2;\n";
+        std::fs::write(root.join("a.rs"), worktree).unwrap();
+        let expected = "#[derive(Serialize, JsonSchema)]\n#[serde(rename_all = \"camelCase\")]\npub struct Health {\n    pub ok: bool,\n    pub version: &'static str,\n    pub instance_id: String,\n}\n\nlet tail = 1;\n";
+
+        assert_eq!(stage_all(&root, worktree), expected);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
