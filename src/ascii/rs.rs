@@ -46,7 +46,7 @@ pub fn check(source: &str, file: &str) -> Vec<Finding> {
     findings
 }
 
-/// NOTE: #[tokio::test] and friends are out of scope, only the plain #[test].
+/// NOTE: `#[tokio::test]` and friends are out of scope, only the plain `#[test]`.
 fn is_test_attribute(tokens: &[Tok], index: usize) -> bool {
     matches!(
         (tokens.get(index), tokens.get(index + 1), tokens.get(index + 2), tokens.get(index + 3)),
@@ -56,7 +56,7 @@ fn is_test_attribute(tokens: &[Tok], index: usize) -> bool {
 }
 
 /// NOTE: other attributes may sit between #[test] and the function
-/// (#[should_panic], #[ignore]), so every next #[...] is dropped first.
+/// (`#[should_panic]`, `#[ignore]`), so every next `#[...]` is dropped first.
 fn test_fn_name(tokens: &[Tok], mut cursor: usize) -> Option<(usize, String)> {
     while is_attribute_start(tokens, cursor) {
         cursor = skip_attribute(tokens, cursor)?;
@@ -89,8 +89,8 @@ fn skip_attribute(tokens: &[Tok], cursor: usize) -> Option<usize> {
 }
 
 /// NOTE: only a pure trailing string counts as a message. assert! needs one
-/// condition before it, assert_eq!/assert_ne! a pair, so the literal in
-/// assert_eq!(actual, "value") is a value, not a message.
+/// condition before it, `assert_eq!`/`assert_ne!` a pair, so the literal in
+/// `assert_eq!(actual, "value")` is a value, not a message.
 fn message_string(tokens: &[Tok], open: usize, name: &str) -> Option<(usize, String)> {
     let (args, _) = paren_args(tokens, open)?;
 
@@ -347,9 +347,13 @@ mod tests {
             .collect()
     }
 
+    fn assert_clean(source: &str) {
+        assert_eq!(check(source, "a.rs"), Vec::new());
+    }
+
     #[test]
     fn ascii_fn_name_is_ok() {
-        assert!(check("#[test]\nfn works() {}\n", "a.rs").is_empty());
+        assert_clean("#[test]\nfn works() {}\n");
     }
 
     #[test]
@@ -369,17 +373,17 @@ mod tests {
 
     #[test]
     fn cfg_test_attribute_is_not_matched() {
-        assert!(check("#[cfg(test)]\nmod tests {}\n", "a.rs").is_empty());
+        assert_clean("#[cfg(test)]\nmod tests {}\n");
     }
 
     #[test]
     fn plain_fn_is_not_matched() {
-        assert!(check("fn тест() {}\n", "a.rs").is_empty());
+        assert_clean("fn тест() {}\n");
     }
 
     #[test]
     fn test_attribute_without_fn_is_ignored() {
-        assert!(check("#[test]\nconst X: u32 = 1;\n", "a.rs").is_empty());
+        assert_clean("#[test]\nconst X: u32 = 1;\n");
     }
 
     #[test]
@@ -392,14 +396,14 @@ mod tests {
 
     #[test]
     fn assert_without_message_is_ignored() {
-        assert!(check("assert!(a.is_empty());\nassert_eq!(a, b);\n", "a.rs").is_empty());
+        assert_clean("assert!(a.is_empty());\nassert_eq!(a, b);\n");
     }
 
     #[test]
     fn assert_eq_expected_value_is_not_a_message() {
         // NOTE: with two arguments the string is the expected value, the
         // message needs a third one.
-        assert!(check("assert_eq!(name(), \"тест\");\n", "a.rs").is_empty());
+        assert_clean("assert_eq!(name(), \"тест\");\n");
         let findings = check("assert_eq!(name(), \"тест\", \"имена разные\");\n", "a.rs");
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].kind, Kind::Assert);
@@ -434,7 +438,7 @@ mod tests {
 
     #[test]
     fn plain_expect_call_is_not_a_method() {
-        assert!(check("expect(\"текст\");\n", "a.rs").is_empty());
+        assert_clean("expect(\"текст\");\n");
     }
 
     #[test]
@@ -445,13 +449,13 @@ mod tests {
 
     #[test]
     fn escaped_unicode_is_ascii_in_source() {
-        assert!(check("panic!(\"\\u{442}\\u{435}\");\n", "a.rs").is_empty());
+        assert_clean("panic!(\"\\u{442}\\u{435}\");\n");
     }
 
     #[test]
     fn comments_are_not_matched() {
         let source = "// panic!(\"нет\")\n/* assert!(a, \"нет\") */\n";
-        assert!(check(source, "a.rs").is_empty());
+        assert_clean(source);
     }
 
     #[test]

@@ -3,11 +3,20 @@ use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 use crate::error::AppError;
 
 pub(crate) fn make_executable(path: &Path) -> Result<(), AppError> {
-    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).map_err(|source| {
-        AppError::Access {
+    let mut permissions = fs::metadata(path)
+        .map_err(|source| AppError::Access {
             path: path.to_path_buf(),
             source,
-        }
+        })?
+        .permissions();
+    let mode = permissions.mode() & 0o7777;
+    if mode & 0o111 == 0o111 {
+        return Ok(());
+    }
+    permissions.set_mode(mode | 0o111);
+    fs::set_permissions(path, permissions).map_err(|source| AppError::Access {
+        path: path.to_path_buf(),
+        source,
     })
 }
 

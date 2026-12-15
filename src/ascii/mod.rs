@@ -13,7 +13,7 @@ pub fn check(source: &str, file: &str) -> Vec<Finding> {
     let ext = Path::new(file)
         .extension()
         .and_then(|ext| ext.to_str())
-        .map(|ext| ext.to_ascii_lowercase());
+        .map(str::to_ascii_lowercase);
 
     match ext.as_deref() {
         Some(ext) if JS_EXTENSIONS.contains(&ext) => js::check(source, file),
@@ -200,7 +200,7 @@ mod tests {
 
     fn selection(root: &Path, files: &[&str]) -> file_set::Selection {
         file_set::Selection {
-            files: files.iter().map(|file| file.to_string()).collect(),
+            files: files.iter().map(ToString::to_string).collect(),
             staged: false,
             skipped: Vec::new(),
             ignores: check::goh_ignores(root),
@@ -251,7 +251,7 @@ mod tests {
             .iter()
             .map(|finding| finding.file.as_str())
             .collect();
-        names.sort();
+        names.sort_unstable();
         assert_eq!(names, vec!["a.test.ts", "b.rs"]);
 
         let _ = fs::remove_dir_all(&root);
@@ -270,7 +270,7 @@ mod tests {
 
         let selected = selection(&root, &["a.test.ts", "video.ts", "ok.test.ts"]);
         let (findings, broken, _) = scan(&root, &selected).unwrap();
-        assert!(findings.is_empty());
+        assert_eq!(findings, Vec::new());
         assert_eq!(broken, vec!["a.test.ts".to_string()]);
 
         let _ = fs::remove_dir_all(&root);

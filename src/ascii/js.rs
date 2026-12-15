@@ -52,7 +52,14 @@ fn is_member_call(tokens: &[Tok], index: usize) -> bool {
 /// NOTE: the title is the first direct string argument: it("x") or
 /// it.each(table)("x") or it.each`table`("x").
 fn title(tokens: &[Tok], name_index: usize) -> Option<(usize, String)> {
-    let mut cursor = modifier_chain(tokens, name_index + 1, TITLE_MODIFIERS);
+    let start = name_index + 1;
+    let mut cursor = modifier_chain(tokens, start, TITLE_MODIFIERS);
+    let uses_each = (start..cursor).any(|at| ident_text(&tokens[at]) == Some("each"));
+
+    if uses_each && matches!(tokens.get(cursor), Some(Tok::Punct('('))) {
+        let (_, after) = paren_args(tokens, cursor)?;
+        cursor = after;
+    }
 
     if matches!(tokens.get(cursor), Some(Tok::Str { .. })) {
         cursor += 1;
@@ -190,6 +197,9 @@ fn quoted(chars: &[char], start: usize, start_line: usize, quote: char) -> (Stri
                 break;
             }
             c => {
+                if c == '\n' {
+                    line += 1;
+                }
                 text.push(c);
                 cursor += 1;
             }
@@ -210,16 +220,14 @@ mod tests {
             .collect()
     }
 
+    fn assert_clean(source: &str) {
+        assert_eq!(check(source, "a.test.ts"), Vec::new());
+    }
+
     #[test]
     fn ascii_title_is_ok() {
-        assert!(check("it(\"works\")\n", "a.test.ts").is_empty());
-        assert!(
-            check(
-                "describe('outer', () => { it(\"inner\"); });\n",
-                "a.test.ts"
-            )
-            .is_empty()
-        );
+        assert_clean("it(\"works\")\n");
+        assert_clean("describe('outer', () => { it(\"inner\"); });\n");
     }
 
     #[test]
@@ -249,18 +257,14 @@ mod tests {
 
     #[test]
     fn member_describe_is_not_a_title() {
-        assert!(
-            check(
-                "const s = z.string().describe(\"тест\");\nz.object({ a: z.string() }).describe(\"тест\");\n",
-                "a.test.ts"
-            )
-            .is_empty()
+        assert_clean(
+            "const s = z.string().describe(\"тест\");\nz.object({ a: z.string() }).describe(\"тест\");\n",
         );
     }
 
     #[test]
     fn member_test_call_is_not_a_title() {
-        assert!(check("fixture.it(\"тест\");\nobj.test(\"тест\");\n", "a.test.ts").is_empty());
+        assert_clean("fixture.it(\"тест\");\nobj.test(\"тест\");\n");
     }
 
     #[test]
@@ -277,7 +281,7 @@ mod tests {
 
     #[test]
     fn unknown_modifier_breaks_the_chain() {
-        assert!(check("it.custom(\"тест\")\n", "a.test.ts").is_empty());
+        assert_clean("it.custom(\"тест\")\n");
     }
 
     #[test]
@@ -285,6 +289,14 @@ mod tests {
         assert_eq!(
             titles("it.each([[1, 2]])(\"титл\");\n"),
             vec![(1, "титл".to_string())]
+        );
+    }
+
+    #[test]
+    fn each_table_strings_are_not_titles() {
+        assert_eq!(
+            titles("it.each([[\"данные\"]]) (\"тест\");\n"),
+            vec![(1, "тест".to_string())]
         );
     }
 
@@ -307,12 +319,12 @@ mod tests {
     #[test]
     fn comments_and_strings_are_not_matched() {
         let source = "// it(\"тест\")\n/* describe(\"тест\") */\nconst s = \"it('тест')\";\n";
-        assert!(check(source, "a.test.ts").is_empty());
+        assert_clean(source);
     }
 
     #[test]
     fn escaped_unicode_is_ascii_in_source() {
-        assert!(check("it(\"\\u0442\\u0435\\u0441\\u0442\")\n", "a.test.ts").is_empty());
+        assert_clean("it(\"\\u0442\\u0435\\u0441\\u0442\")\n");
     }
 
     #[test]
@@ -330,19 +342,19 @@ mod tests {
     }
 
     #[test]
+    fn lines_after_multiline_template_are_counted() {
+        let source = "const s = `a\nb`;\nit(\"тест\");\n";
+        assert_eq!(titles(source), vec![(3, "тест".to_string())]);
+    }
+
+    #[test]
     fn lookalike_names_are_ignored() {
-        assert!(
-            check(
-                "itself(\"тест\")\nmytest(\"тест\")\ntest2(\"тест\")\n",
-                "a.test.ts"
-            )
-            .is_empty()
-        );
+        assert_clean("itself(\"тест\")\nmytest(\"тест\")\ntest2(\"тест\")\n");
     }
 
     #[test]
     fn unterminated_call_reports_nothing() {
-        assert!(check("it(\"тест\"\n", "a.test.ts").is_empty());
+        assert_clean("it(\"тест\"\n");
     }
 
     #[test]
@@ -370,22 +382,16 @@ mod tests {
 
     #[test]
     fn expect_value_is_not_a_message() {
-        assert!(
-            check(
-                "expect(\"иван\").toBe(1);\nexpect(get()).toBe(\"иван\");\n",
-                "a.test.ts"
-            )
-            .is_empty()
-        );
+        assert_clean("expect(\"иван\").toBe(1);\nexpect(get()).toBe(\"иван\");\n");
     }
 
     #[test]
     fn concatenated_message_is_ignored() {
-        assert!(check("assert(cond, \"сообщение\" + suffix);\n", "a.test.ts").is_empty());
+        assert_clean("assert(cond, \"сообщение\" + suffix);\n");
     }
 
     #[test]
     fn nested_call_message_is_ignored() {
-        assert!(check("assert(cond, format(\"сообщение\"));\n", "a.test.ts").is_empty());
+        assert_clean("assert(cond, format(\"сообщение\"));\n");
     }
 }

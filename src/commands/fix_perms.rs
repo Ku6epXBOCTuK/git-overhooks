@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use clap::Args;
 
+#[cfg(unix)]
 use crate::error::AppError;
 
 #[cfg(not(unix))]
@@ -32,9 +33,8 @@ fn roots_for(base: &Path, path: Option<&Path>) -> Vec<PathBuf> {
 }
 
 #[cfg(not(unix))]
-pub fn command_fix_perms(_args: &FixPermsArgs) -> Result<(), AppError> {
+pub fn command_fix_perms(_args: &FixPermsArgs) {
     warn_user("executable permissions are not required on Windows");
-    Ok(())
 }
 
 #[cfg(unix)]
@@ -82,7 +82,7 @@ mod tests {
     #[test]
     fn missing_default_roots_are_skipped() {
         let base = temp("empty");
-        assert!(roots_for(&base, None).is_empty());
+        assert_eq!(roots_for(&base, None), Vec::new());
         let _ = fs::remove_dir_all(&base);
     }
 }

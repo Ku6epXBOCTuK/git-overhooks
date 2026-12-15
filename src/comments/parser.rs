@@ -275,11 +275,13 @@ fn parse_block_comment(
             Some(position) => {
                 contents.push(clean_content(&line[..position]));
                 let end = index;
-                let close = format!(
-                    "{}{}",
-                    &line[indent_len.min(position)..position],
-                    close_token
-                );
+                let prefix = &line[..position];
+                let start = prefix
+                    .char_indices()
+                    .map(|(at, _)| at)
+                    .find(|&at| at >= indent_len)
+                    .unwrap_or(prefix.len());
+                let close = format!("{}{}", &prefix[start..], close_token);
                 return Some(CommentBlock {
                     kind: CommentKind::Note,
                     start,
@@ -457,10 +459,10 @@ pub fn parse_with_doc(
                 break;
             }
             let next = lines[end + 1].trim_start();
-            if find_marker(next, syntax.line).is_none() {
+            let Some(next_marker) = find_marker(next, syntax.line) else {
                 break;
-            }
-            let next_rest = &next[marker.len()..];
+            };
+            let next_rest = &next[next_marker.len()..];
             if is_directive(next_rest, directives) {
                 break;
             }
@@ -656,6 +658,15 @@ mod tests {
         assert_eq!(blocks[0].end, 3);
         assert_eq!(blocks[0].render().len(), 4);
         assert!(blocks[0].render().last().unwrap().ends_with("*/"));
+    }
+
+    #[test]
+    fn multibyte_closing_line_keeps_close_token() {
+        let source = "  /*\n ы*/";
+        let blocks = parse(source, &slash());
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(blocks[0].end, 1);
+        assert_eq!(blocks[0].close.as_deref(), Some("*/"));
     }
 
     #[test]

@@ -224,7 +224,7 @@ mod tests {
             |_, _, _| (None, Vec::new()),
         )
         .unwrap();
-        assert!(findings.is_empty());
-        assert!(broken.is_empty());
+        assert_eq!(findings, Vec::<String>::new());
+        assert_eq!(broken, Vec::<String>::new());
     }
 }

@@ -16,13 +16,22 @@ pub struct AutoArgs {
 pub fn command_auto(args: &AutoArgs) -> Result<(), AppError> {
     let paths = RepoPaths::discover()?;
     // NOTE: -U0 keeps one changed line per group, so the detectors see each edit.
-    let diff = git_bytes(&paths.root, &["diff", "--unified=0", "--no-color"])?;
+    let diff = git_bytes(
+        &paths.root,
+        &[
+            "-c",
+            "core.quotePath=false",
+            "diff",
+            "--unified=0",
+            "--no-color",
+        ],
+    )?;
     let groups = staging::groups(&diff)?;
 
     let mut accepted = Vec::new();
     let mut skipped = 0usize;
     for group in &groups {
-        let source = std::fs::read_to_string(paths.root.join(&group.file)).unwrap_or_default();
+        let source = std::fs::read_to_string(paths.root.join(&group.file))?;
         let decision = staging::decide(group, &source);
         if decision.removed.iter().any(|take| *take) {
             info!(

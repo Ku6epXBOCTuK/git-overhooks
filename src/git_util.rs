@@ -50,6 +50,23 @@ pub(crate) fn git(root: &Path, args: &[&str]) -> Result<Vec<String>, AppError> {
         .collect())
 }
 
+pub(crate) fn git_z(root: &Path, args: &[&str]) -> Result<Vec<String>, AppError> {
+    let output = command(root, args)
+        .output()
+        .map_err(|err| git_error(&git_command(args), err.to_string()))?;
+
+    if !output.status.success() {
+        return Err(git_failed(args, output.status, &output.stderr));
+    }
+
+    Ok(output
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .map(|path| String::from_utf8_lossy(path).into_owned())
+        .collect())
+}
+
 pub(crate) fn git_bytes(root: &Path, args: &[&str]) -> Result<Vec<u8>, AppError> {
     let output = command(root, args)
         .output()
@@ -71,9 +88,15 @@ pub(crate) fn git_status(root: &Path, args: &[&str]) -> Result<ExitStatus, AppEr
 pub(crate) fn collect_files(root: &Path, staged: bool) -> Result<Vec<String>, AppError> {
     let mut set = BTreeSet::new();
 
-    for file in git(
+    for file in git_z(
         root,
-        &["diff", "--cached", "--name-only", "--diff-filter=ACMR"],
+        &[
+            "diff",
+            "--cached",
+            "--name-only",
+            "--diff-filter=ACMR",
+            "-z",
+        ],
     )? {
         set.insert(file);
     }
@@ -81,10 +104,10 @@ pub(crate) fn collect_files(root: &Path, staged: bool) -> Result<Vec<String>, Ap
     if staged {
         return Ok(set.into_iter().collect());
     }
-    for file in git(root, &["ls-files", "--modified"])? {
+    for file in git_z(root, &["ls-files", "-z", "--modified"])? {
         set.insert(file);
     }
-    for file in git(root, &["ls-files", "--others", "--exclude-standard"])? {
+    for file in git_z(root, &["ls-files", "-z", "--others", "--exclude-standard"])? {
         set.insert(file);
     }
 
@@ -171,6 +194,37 @@ mod tests {
         let text = err.to_string();
         assert!(text.contains("git diff --no-such-option"), "{text}");
         assert!(text.contains("invalid option"), "{text}");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn git_z_keeps_non_ascii_paths_unquoted() {
+        let root = std::env::temp_dir().join(format!("goh-git-z-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        for args in [
+            &["init", "-q"][..],
+            &["config", "user.email", "test@example.com"],
+            &["config", "user.name", "Test"],
+        ] {
+            let status = Command::new("git")
+                .args(args)
+                .current_dir(&root)
+                .status()
+                .unwrap();
+            assert!(status.success(), "{args:?}");
+        }
+        std::fs::write(root.join("файл.txt"), "x\n").unwrap();
+        let status = Command::new("git")
+            .args(["add", "файл.txt"])
+            .current_dir(&root)
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let files = git_z(&root, &["ls-files", "-z"]).unwrap();
+        assert_eq!(files, vec!["файл.txt".to_string()]);
 
         let _ = std::fs::remove_dir_all(&root);
     }

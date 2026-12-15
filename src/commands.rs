@@ -301,7 +301,13 @@ pub fn run(cli: Cli) -> Result<(), AppError> {
         Commands::Ignore(args) => command_ignore(&args),
         Commands::Unignore(args) => command_unignore(&args),
         Commands::Check(args) => command_check(&args),
+        #[cfg(unix)]
         Commands::FixPerms(args) => command_fix_perms(&args),
+        #[cfg(not(unix))]
+        Commands::FixPerms(args) => {
+            command_fix_perms(&args);
+            Ok(())
+        }
         Commands::Run(args) => command_run(&args),
         Commands::Auto(args) => command_auto(&args),
         Commands::Commit(args) => command_commit(&args),
@@ -321,6 +327,13 @@ mod tests {
             .unwrap()
             .render_long_help()
             .to_string()
+    }
+
+    #[test]
+    fn comments_rejects_staged_write() {
+        let cli = Cli::try_parse_from(["goh", "comments", "--staged", "--write"]).unwrap();
+        let err = run(cli).unwrap_err();
+        assert!(err.to_string().contains("--staged"), "{err}");
     }
 
     #[test]

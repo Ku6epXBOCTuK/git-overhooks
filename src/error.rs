@@ -62,12 +62,11 @@ pub enum AppError {
 
 #[repr(u8)]
 pub(crate) enum AppExitCode {
-    #[allow(dead_code)]
-    Success = 0,
     UnknownError = 1,
     HooksPathDrift = 2,
     HomeNotFound = 10,
-    GitError,
+    GitError = 11,
+    InternalError = 12,
 }
 
 impl From<AppError> for AppExitCode {
@@ -88,7 +87,8 @@ impl From<AppError> for AppExitCode {
             | AppError::GitConfig { .. }
             | AppError::ShNotFound
             | AppError::NotAGitRepository => AppExitCode::GitError,
-            AppError::HomeNotFound | AppError::InternalError => AppExitCode::HomeNotFound,
+            AppError::HomeNotFound => AppExitCode::HomeNotFound,
+            AppError::InternalError => AppExitCode::InternalError,
         }
     }
 }
@@ -114,7 +114,12 @@ impl From<Result<(), AppError>> for Exit {
 }
 
 fn propagate_code(code: i32) -> ExitCode {
-    ExitCode::from(u8::try_from(code.clamp(0, 255)).unwrap_or(0))
+    let code = if code < 0 {
+        0
+    } else {
+        u8::try_from(code).unwrap_or(u8::MAX)
+    };
+    ExitCode::from(code)
 }
 
 impl Termination for Exit {

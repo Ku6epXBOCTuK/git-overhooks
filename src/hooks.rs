@@ -295,7 +295,7 @@ pub fn folder_key(path: &Path) -> Result<String, AppError> {
     let path = path.to_string_lossy().replace('\\', "/");
     let path = path.trim_end_matches('/');
 
-    Ok(format!("{path}/{}", WILDCARD))
+    Ok(format!("{path}/{WILDCARD}"))
 }
 
 #[cfg(test)]

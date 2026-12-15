@@ -35,6 +35,11 @@ pub fn help() -> String {
 }
 
 pub fn command_comments(args: &CommentsArgs) -> Result<(), AppError> {
+    if args.files.mode() == file_set::Mode::Staged && args.write.write {
+        return Err(AppError::InvalidArgument(
+            "--write cannot be used with --staged: it rewrites working tree files".to_string(),
+        ));
+    }
     let root = repo_root()?;
     let selection = file_set::collect(&root, args.files.mode())?;
     let report = comments::run(&root, &selection, args.write.write, args.write.remove)?;

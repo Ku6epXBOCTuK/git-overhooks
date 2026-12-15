@@ -165,8 +165,8 @@ impl Directives {
         self.matches_with_at(content, true)
     }
 
-    /// NOTE: a JSDoc tag is documentation syntax, not a tool pragma, so the
-    /// @-rule is off inside /* */ blocks where detached tags stay detectable.
+    /// NOTE: a `JSDoc` tag is documentation syntax, not a tool pragma, so the
+    /// `@`-rule is off inside `/* */` blocks where detached tags stay detectable.
     pub fn matches_block(&self, content: &str) -> bool {
         self.matches_with_at(content, false)
     }
@@ -331,8 +331,10 @@ impl CommentConfig {
 }
 
 pub(crate) fn read_file(path: &Path) -> Result<Option<FileConfig>, AppError> {
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return Ok(None);
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err.into()),
     };
 
     // NOTE: an unknown key or a broken file is a mistake in the config, so the
@@ -355,6 +357,18 @@ mod tests {
         let path = dir.join(name);
         std::fs::write(&path, text).unwrap();
         path
+    }
+
+    #[test]
+    fn unreadable_config_is_an_error() {
+        let dir = std::env::temp_dir().join(format!("goh-config-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        assert!(read_file(&dir).is_err());
+        assert!(read_file(&dir.join("missing.toml")).unwrap().is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

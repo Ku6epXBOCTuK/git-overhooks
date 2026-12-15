@@ -32,7 +32,7 @@ mod tests {
 
     fn selection(root: &Path, files: &[&str]) -> file_set::Selection {
         file_set::Selection {
-            files: files.iter().map(|file| file.to_string()).collect(),
+            files: files.iter().map(ToString::to_string).collect(),
             staged: false,
             skipped: Vec::new(),
             ignores: crate::check::goh_ignores(root),

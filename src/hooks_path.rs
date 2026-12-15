@@ -135,8 +135,10 @@ fn config_path() -> PathBuf {
 }
 
 fn read_document(path: &Path) -> Result<Option<DocumentMut>, AppError> {
-    let Ok(text) = fs::read_to_string(path) else {
-        return Ok(None);
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err.into()),
     };
 
     text.parse::<DocumentMut>()
@@ -232,6 +234,17 @@ mod tests {
         assert!(text.contains("max_lines = 4"), "{text}");
         assert!(!text.contains("hooks_path"), "{text}");
         let _ = fs::remove_file(&config);
+    }
+
+    #[test]
+    fn unreadable_config_is_not_replaced() {
+        let dir = std::env::temp_dir().join(format!("goh-path-dir-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        assert!(save_previous_at(&dir, Path::new("C:/other/hooks")).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

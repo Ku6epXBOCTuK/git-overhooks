@@ -184,7 +184,7 @@ pub(crate) fn pattern_matches_path(pattern: &str, path: &str) -> bool {
 }
 
 fn pattern_matches(pattern: &str, path: &str) -> bool {
-    let anchored = pattern.starts_with('/') || pattern[..pattern.len() - 1].contains('/');
+    let anchored = pattern.starts_with('/') || pattern.trim_start_matches('/').contains('/');
     let pattern = pattern.trim_start_matches('/');
 
     if !anchored {
@@ -445,6 +445,14 @@ mod tests {
 
         assert!(ig.matches("web/lib/build/x.js"));
         assert!(!ig.matches("web/app/build/main.js"));
+    }
+
+    #[test]
+    fn non_ascii_and_empty_patterns_do_not_panic() {
+        assert!(!pattern_matches_path("", "src/main.rs"));
+        assert!(pattern_matches_path("*.тест", "src/a.тест"));
+        assert!(pattern_matches_path("src/*.тест", "src/a.тест"));
+        assert!(!pattern_matches_path("src/*.тест", "other/src/a.тест"));
     }
 
     #[test]

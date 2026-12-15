@@ -79,7 +79,7 @@ fn merge_dir(
     named.into_iter().map(|(_, step)| step).collect()
 }
 
-fn collect_steps(paths: &HookPaths, hook: &str) -> Result<Vec<Step>, AppError> {
+fn collect_steps(paths: &HookPaths, hook: &str) -> Vec<Step> {
     let builtins: Vec<Check> = paths.root.as_ref().map_or_else(Vec::new, |_| {
         Check::ALL
             .into_iter()
@@ -100,7 +100,7 @@ fn collect_steps(paths: &HookPaths, hook: &str) -> Result<Vec<Step>, AppError> {
         }
     }
 
-    Ok(steps)
+    steps
 }
 
 fn resolve_sh() -> Result<PathBuf, AppError> {
@@ -174,7 +174,7 @@ fn run_script(sh: &Path, script: &Path, args: &[String], goh_bin: &Path) -> Resu
 pub fn run(paths: &HookPaths, hook: &str, args: &[String]) -> Result<(), AppError> {
     info!("Hook: {hook}");
 
-    let steps = collect_steps(paths, hook)?;
+    let steps = collect_steps(paths, hook);
     if steps.is_empty() {
         info!("no scripts for hook: {hook}");
         return Ok(());

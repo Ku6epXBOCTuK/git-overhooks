@@ -68,7 +68,7 @@ pub fn groups(diff: &[u8]) -> Result<Vec<Group>, AppError> {
     let mut file = String::new();
     let mut deleted = false;
 
-    for line in text.lines() {
+    for line in text.split('\n') {
         if line.starts_with("diff --git ") {
             push_group(&mut result, &mut group);
             file.clear();
@@ -268,14 +268,19 @@ fn declaration_lines(source: &str) -> Vec<bool> {
     result
 }
 
+const MAX_LCS_CELLS: usize = 4_000_000;
+
 struct CharChange {
     removed: Option<(usize, char)>,
     added: Option<(usize, char)>,
 }
 
-fn char_changes(a: &str, b: &str) -> Vec<CharChange> {
+fn char_changes(a: &str, b: &str) -> Option<Vec<CharChange>> {
     let left: Vec<char> = a.chars().collect();
     let right: Vec<char> = b.chars().collect();
+    if left.len().saturating_mul(right.len()) > MAX_LCS_CELLS {
+        return None;
+    }
     let mut dp = vec![vec![0usize; right.len() + 1]; left.len() + 1];
 
     for i in 1..=left.len() {
@@ -308,7 +313,7 @@ fn char_changes(a: &str, b: &str) -> Vec<CharChange> {
             i -= 1;
         }
     }
-    changes
+    Some(changes)
 }
 
 fn inside_call(text: &str, index: usize) -> bool {
@@ -374,9 +379,11 @@ fn argument_char(text: &str, index: usize, ch: char) -> bool {
 }
 
 fn pair_is(removed: &str, added: &str, rule: fn(&str, usize, char) -> bool) -> bool {
-    char_changes(removed, added).into_iter().all(|change| {
-        change.removed.is_none_or(|(at, ch)| rule(removed, at, ch))
-            && change.added.is_none_or(|(at, ch)| rule(added, at, ch))
+    char_changes(removed, added).is_some_and(|changes| {
+        changes.into_iter().all(|change| {
+            change.removed.is_none_or(|(at, ch)| rule(removed, at, ch))
+                && change.added.is_none_or(|(at, ch)| rule(added, at, ch))
+        })
     })
 }
 
@@ -427,32 +434,39 @@ struct FileEdit {
 
 fn build_content(old: &[u8], edit: &FileEdit) -> Vec<u8> {
     let trailing = old.ends_with(b"\n") || old.is_empty();
-    let text = String::from_utf8_lossy(old);
-    let mut lines: Vec<String> = text.split('\n').map(str::to_string).collect();
-    if old.ends_with(b"\n") {
+    let mut lines: Vec<&[u8]> = old.split(|byte| *byte == b'\n').collect();
+    if old.is_empty() {
+        lines.clear();
+    } else if old.ends_with(b"\n") {
         lines.pop();
     }
 
-    let mut result = Vec::new();
+    let mut result: Vec<&[u8]> = Vec::new();
     if let Some(first) = edit.insert.get(&0) {
-        result.extend(first.iter().cloned());
+        result.extend(first.iter().map(String::as_bytes));
     }
     for (index, line) in lines.iter().enumerate() {
         let at = index + 1;
         if edit.remove.contains(&at) {
             if let Some(replacement) = edit.replace.get(&at) {
-                result.push(replacement.clone());
+                result.push(replacement.as_bytes());
             }
         } else {
-            result.push(line.clone());
+            result.push(line);
         }
         if let Some(extra) = edit.insert.get(&at) {
-            result.extend(extra.iter().cloned());
+            result.extend(extra.iter().map(String::as_bytes));
         }
     }
 
-    let mut content = result.join("\n").into_bytes();
-    if trailing {
+    let mut content = Vec::new();
+    for (index, line) in result.iter().enumerate() {
+        if index > 0 {
+            content.push(b'\n');
+        }
+        content.extend_from_slice(line);
+    }
+    if trailing && !result.is_empty() {
         content.push(b'\n');
     }
     content
@@ -529,7 +543,7 @@ pub fn apply(root: &Path, accepted: &[(Group, Decision)]) -> Result<(), AppError
             Some(mode) => mode.to_string(),
             None => return Err(git_error("git ls-files --stage", "no index entry")),
         };
-        let old = git_bytes(root, &["show", &format!(":{file}")]).unwrap_or_default();
+        let old = git_bytes(root, &["show", &format!(":{file}")])?;
         let content = build_content(&old, &edit);
         let hash = git_stdin(root, &["hash-object", "-w", "--stdin"], &content)?;
         let hash = String::from_utf8_lossy(&hash).trim().to_string();
@@ -734,7 +748,7 @@ mod tests {
         let diff = "diff --git a/a.rs b/a.rs\nindex 1111111..2222222 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +0,0 @@\n-if a > b {\n";
         let decision = decide(&group(diff), "if a > b {\n");
         assert_eq!(decision.removed, [true]);
-        assert!(decision.added.is_empty());
+        assert_eq!(decision.added, Vec::<bool>::new());
     }
 
     #[test]
@@ -1108,6 +1122,39 @@ mod tests {
         assert_eq!(staged(&root, "a.rs"), base);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn groups_keep_carriage_returns() {
+        let diff = "diff --git a/a.rs b/a.rs\nindex 1111111..2222222 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-old\r\n+new\r\n";
+        let parsed = group(diff);
+        assert_eq!(parsed.removed, ["old\r"]);
+        assert_eq!(parsed.added, ["new\r"]);
+    }
+
+    #[test]
+    fn char_changes_refuses_huge_lines() {
+        let left = "a".repeat(3000);
+        let right = "b".repeat(3000);
+        assert!(char_changes(&left, &right).is_none());
+        assert!(!pair_is(&left, &right, field_char));
+    }
+
+    #[test]
+    fn build_content_keeps_raw_bytes_and_crlf() {
+        let edit = FileEdit::default();
+        assert_eq!(build_content(b"", &edit), Vec::<u8>::new());
+        assert_eq!(build_content(b"no-newline", &edit), b"no-newline");
+        let raw = b"caf\xe9\r\nnext\n";
+        assert_eq!(build_content(raw, &edit), raw);
+
+        let mut replace = FileEdit::default();
+        replace.remove.insert(1);
+        replace.replace.insert(1, "new\r".to_string());
+        assert_eq!(
+            build_content(b"old\r\nkeep\r\n", &replace),
+            b"new\r\nkeep\r\n"
+        );
     }
 
     #[test]

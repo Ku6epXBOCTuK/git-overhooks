@@ -153,15 +153,13 @@ fn names(checks: &[Check]) -> String {
 }
 
 fn values(item: &Item) -> Vec<String> {
-    item.as_array()
-        .map(|array| {
-            array
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default()
+    item.as_array().map_or_default(|array| {
+        array
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect()
+    })
 }
 
 fn read_doc(path: &Path) -> Result<DocumentMut, AppError> {
@@ -258,8 +256,7 @@ pub(crate) fn ignore_in(path: &Path, key: &str, checks: &[Check]) -> Result<(), 
 
     let mut merged = existing_repos(&mut doc)
         .and_then(|repos| repos.get(key))
-        .map(values)
-        .unwrap_or_default();
+        .map_or_default(values);
 
     for check in added {
         if !merged.contains(&check) {
@@ -285,6 +282,12 @@ pub(crate) fn unignore_in(
     let Some(existing) = existing else {
         return Err(AppError::Unknown(format!("{key} is not ignored")));
     };
+
+    if !checks.is_empty() && existing.iter().any(|check| check == WILDCARD) {
+        return Err(AppError::InvalidArgument(format!(
+            "{key} ignores every check: run `goh unignore` without check names to bring them back"
+        )));
+    }
 
     let removed: Vec<String> = checks
         .iter()
@@ -325,7 +328,7 @@ fn block(path: &Path, doc: &DocumentMut) {
         return;
     };
 
-    let disabled = hooks.get("disabled").map(values).unwrap_or_default();
+    let disabled = hooks.get("disabled").map_or_default(values);
     if !disabled.is_empty() {
         println!("  every repository: {}", disabled.join(", "));
     }
@@ -333,13 +336,12 @@ fn block(path: &Path, doc: &DocumentMut) {
     let repos = hooks
         .get("repos")
         .and_then(Item::as_table)
-        .map(|table| {
+        .map_or_default(|table| {
             table
                 .iter()
                 .map(|(key, item)| (key.to_string(), values(item)))
                 .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+        });
 
     for (key, checks) in &repos {
         println!("  {key}: {}", checks.join(", "));
@@ -354,18 +356,15 @@ fn list() -> Result<(), AppError> {
     let global = app_dir().join(CONFIG_FILE);
     block(&global, &read_doc(&global)?);
 
-    match repo_root() {
-        Ok(root) => {
-            let project = root.join(CONFIG_FILE);
-            if project.is_file() {
-                block(&project, &read_doc(&project)?);
-            }
-            println!("[goh] current repo: {}", hooks::repo_key(&root));
+    if let Ok(root) = repo_root() {
+        let project = root.join(CONFIG_FILE);
+        if project.is_file() {
+            block(&project, &read_doc(&project)?);
         }
-        Err(_) => {
-            let cwd = std::env::current_dir()?;
-            println!("[goh] current folder: {}", hooks::path_key(&cwd));
-        }
+        println!("[goh] current repo: {}", hooks::repo_key(&root));
+    } else {
+        let cwd = std::env::current_dir()?;
+        println!("[goh] current folder: {}", hooks::path_key(&cwd));
     }
 
     Ok(())
@@ -453,6 +452,19 @@ mod tests {
         let text = fs::read_to_string(&path).unwrap();
         assert!(!text.contains("hooks"), "{text}");
         assert!(text.contains("[comments]"), "{text}");
+    }
+
+    #[test]
+    fn unignore_specific_check_of_wildcard_is_an_error() {
+        let path = temp("goh-ignore-write-9");
+        ignore_in(&path, "github.com/acme/tool", &[]).unwrap();
+
+        let err = unignore_in(&path, "github.com/acme/tool", &[Check::Format]).unwrap_err();
+        assert!(err.to_string().contains("without check names"), "{err}");
+
+        let doc = read_doc(&path).unwrap();
+        let repos = doc["hooks"]["repos"].as_table().unwrap();
+        assert_eq!(values(&repos["github.com/acme/tool"]), vec!["*"]);
     }
 
     #[test]

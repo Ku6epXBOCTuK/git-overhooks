@@ -22,9 +22,10 @@ fn should_restore(previous: &Path, installed: Result<PathBuf, AppError>) -> Resu
 }
 
 fn unset_hooks_path() -> Result<(), AppError> {
-    match hooks_path::unset_global()? {
-        true => info!("core.hooksPath removed"),
-        false => warn!("core.hooksPath was not set, nothing to restore"),
+    if hooks_path::unset_global()? {
+        info!("core.hooksPath removed");
+    } else {
+        warn!("core.hooksPath was not set, nothing to restore");
     }
     Ok(())
 }
