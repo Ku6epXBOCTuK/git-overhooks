@@ -2,6 +2,16 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## [v0.6.0](https://github.com/Ku6epXBOCTuK/git-overhooks/compare/149bd8d7f30fa47a1b39305f1f68ae38c5747f52..v0.6.0) - 2026-12-16
+#### Features
+- (**auto**) classify mechanical changes with syntax trees - ([149bd8d](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/149bd8d7f30fa47a1b39305f1f68ae38c5747f52)) - Ku6epXBOCTuK
+#### Bug Fixes
+- (**auto**) stop staging new logic from descructuring and private signatures - ([98f1a26](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/98f1a261d47587f158e305697cdaa42ecde7dde6)) - Ku6epXBOCTuK
+- (**auto**) stage coherent hunk edits and analyze macro arguments - ([dd49e0b](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/dd49e0bce5500446d962033eea0b60404b68798e)) - Ku6epXBOCTuK
+- (**auto**) stage manifest files whole and handle deletion by path - ([84e9366](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/84e9366e8b4c00ff71a0901bba658aca65403285)) - Ku6epXBOCTuK
+
+- - -
+
 ## [v0.5.3](https://github.com/Ku6epXBOCTuK/git-overhooks/compare/fbd7e22ed17fea50dbccba9f18ae983aba6d27d3..v0.5.3) - 2026-12-15
 #### Bug Fixes
 - (**auto**) stage call arguments containing array literals - ([fbd7e22](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/fbd7e22ed17fea50dbccba9f18ae983aba6d27d3)) - Ku6epXBOCTuK
