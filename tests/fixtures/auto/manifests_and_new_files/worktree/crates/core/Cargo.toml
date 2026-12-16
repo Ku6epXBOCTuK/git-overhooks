@@ -1,0 +1,8 @@
+[package]
+name = "xboct-log-core"
+version = "0.25.1"
+
+[dependencies]
+xboct-log-identity.workspace = true
+sqlx.workspace = true
+serde.workspace = true

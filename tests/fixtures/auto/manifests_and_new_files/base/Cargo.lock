@@ -1,0 +1,7 @@
+[[package]]
+name = "xboct-log-server"
+version = "0.25.1"
+dependencies = [
+ "xboct-log-core",
+ "xboct-log-ops",
+]
