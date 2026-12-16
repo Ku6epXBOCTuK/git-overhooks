@@ -1,9 +1,84 @@
+mod lines;
 mod rust;
 mod script;
 
 use std::ops::Range;
+use std::path::Path;
 
-use crate::staging::Language;
+pub(crate) use lines::{CellKind, FileSyntax, LineRules, SyntaxLine};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Language {
+    Rust,
+    Script,
+}
+
+impl Language {
+    pub fn from_path(path: &Path) -> Option<Self> {
+        match path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "rs" => Some(Self::Rust),
+            "js" | "jsx" | "ts" | "tsx" | "mts" | "cts" | "mjs" | "cjs" => Some(Self::Script),
+            _ => None,
+        }
+    }
+
+    fn parse(self, source: &str, file: &str) -> Option<SyntaxModel> {
+        match self {
+            Self::Rust => rust::parse(source),
+            Self::Script => script::parse(source, file),
+        }
+    }
+
+    pub(crate) fn line_rules(self) -> LineRules {
+        match self {
+            Self::Rust => LineRules::Rust,
+            Self::Script => LineRules::Script,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum SourceAnalysis {
+    Parsed {
+        old: SyntaxModel,
+        new: SyntaxModel,
+    },
+    Lines {
+        rules: LineRules,
+        old: FileSyntax,
+        new: FileSyntax,
+    },
+}
+
+impl SourceAnalysis {
+    pub(crate) fn parse(old: &str, new: &str, file: &str, rules: LineRules) -> Self {
+        let language = match rules {
+            LineRules::Rust => Some(Language::Rust),
+            LineRules::Script => Some(Language::Script),
+            LineRules::Markup => None,
+        };
+        if let Some(language) = language
+            && let Some(old_model) = language.parse(old, file)
+            && let Some(new_model) = language.parse(new, file)
+        {
+            return Self::Parsed {
+                old: old_model,
+                new: new_model,
+            };
+        }
+        Self::Lines {
+            rules,
+            old: FileSyntax::parse(old, rules),
+            new: FileSyntax::parse(new, rules),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegionKind {
@@ -127,13 +202,6 @@ fn intersects(span: &Range<usize>, context: &Range<usize>) -> bool {
     }
 }
 
-pub fn parse(source: &str, language: Language, file: &str) -> Option<SyntaxModel> {
-    match language {
-        Language::Rust => rust::parse(source),
-        Language::Script => script::parse(source, file),
-    }
-}
-
 pub fn classify(
     old_start: usize,
     new_start: usize,
@@ -141,7 +209,7 @@ pub fn classify(
     added: &[String],
     old: &SyntaxModel,
     new: &SyntaxModel,
-) -> Option<(Vec<bool>, Vec<bool>)> {
+) -> (Vec<bool>, Vec<bool>) {
     let old_context = old.context(old_start, removed.len());
     let new_context = new.context(new_start, added.len());
     let old_tokens = old.tokens_in(&old_context);
@@ -149,7 +217,7 @@ pub fn classify(
     let old_links = lcs_matches(&old.tokens, &old_tokens, &new.tokens, &new_tokens);
     let new_links = lcs_matches(&new.tokens, &new_tokens, &old.tokens, &old_tokens);
     if old_links.iter().all(Option::is_some) && new_links.iter().all(Option::is_some) {
-        return Some((vec![true; removed.len()], vec![true; added.len()]));
+        return (vec![true; removed.len()], vec![true; added.len()]);
     }
 
     let old_accepted = old_links
@@ -187,7 +255,7 @@ pub fn classify(
         &old_links,
         &new_links,
     );
-    Some((old_decision, new_decision))
+    (old_decision, new_decision)
 }
 
 fn direct_lines(

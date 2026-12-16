@@ -1,0 +1,926 @@
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::process::Command;
+
+use crate::{
+    staging::{
+        classify::{Decision, char_changes, decide, pair_accepts},
+        diff::{Group, groups},
+        index::{FileEdit, build_content, stage_accepted},
+        plan::{StagePlan, plan},
+        policy::FilePolicy,
+    },
+    syntax::{FileSyntax, Language, SourceAnalysis},
+};
+
+#[test]
+fn file_policy_routes_manifests_sources_markup_and_text() {
+    for file in [
+        "Cargo.toml",
+        "Cargo.lock",
+        "package.json",
+        "pnpm-lock.yaml",
+        "nested/package.json",
+        "uv.lock",
+        "go.mod",
+    ] {
+        assert_eq!(FilePolicy::from_path(file), FilePolicy::WholeFile, "{file}");
+    }
+    assert_eq!(
+        FilePolicy::from_path("src/lib.rs"),
+        FilePolicy::Syntax(Language::Rust)
+    );
+    assert_eq!(
+        FilePolicy::from_path("web/app.ts"),
+        FilePolicy::Syntax(Language::Script)
+    );
+    for file in [
+        "web/app.js",
+        "web/app.jsx",
+        "web/app.tsx",
+        "web/app.mts",
+        "web/app.cts",
+    ] {
+        assert_eq!(
+            FilePolicy::from_path(file),
+            FilePolicy::Syntax(Language::Script),
+            "{file}"
+        );
+    }
+    assert_eq!(
+        FilePolicy::from_path("web/App.svelte"),
+        FilePolicy::Heuristics
+    );
+    assert_eq!(
+        FilePolicy::from_path("web/index.html"),
+        FilePolicy::Heuristics
+    );
+    assert_eq!(
+        FilePolicy::from_path("web/style.css"),
+        FilePolicy::Heuristics
+    );
+    assert_eq!(FilePolicy::from_path("README.md"), FilePolicy::Review);
+    assert_eq!(FilePolicy::from_path("config.toml"), FilePolicy::Review);
+}
+
+fn group(diff: &str) -> Group {
+    let groups = groups(diff.as_bytes()).unwrap();
+    assert_eq!(groups.len(), 1, "{groups:?}");
+    groups.into_iter().next().unwrap()
+}
+
+fn replacement(old: &str, new: &str) -> String {
+    format!(
+        "diff --git a/a.rs b/a.rs\nindex 1111111..2222222 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-{old}\n+{new}\n"
+    )
+}
+
+fn stage_text(source: &str, decision: &Decision) -> String {
+    let mut edit = FileEdit::default();
+    decision.apply_to(&mut edit);
+    String::from_utf8(build_content(source.as_bytes(), &edit)).unwrap()
+}
+
+fn verdict_text(old: &str, new: &str) -> String {
+    let old_source = format!("{old}\n");
+    let new_source = format!("{new}\n");
+    let pair = SourceAnalysis::parse(
+        &old_source,
+        &new_source,
+        "a.rs",
+        Language::Rust.line_rules(),
+    );
+    let parsed_group = group(&replacement(old, new));
+    let decision = decide(&parsed_group, &pair);
+    stage_text(&old_source, &decision)
+}
+
+fn build_plan(root: &Path) -> StagePlan {
+    plan(root).unwrap()
+}
+
+fn apply_plan(root: &Path) {
+    plan(root).unwrap().apply().unwrap();
+}
+
+fn git(root: &Path, args: &[&str]) {
+    let output = Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn repo(name: &str) -> std::path::PathBuf {
+    let root = std::env::temp_dir().join(format!("goh-staging-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    git(&root, &["init", "-q"]);
+    git(&root, &["config", "user.email", "goh@example.com"]);
+    git(&root, &["config", "user.name", "goh"]);
+    git(&root, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    root
+}
+
+fn staged(root: &Path, path: &str) -> String {
+    String::from_utf8(
+        Command::new("git")
+            .args(["show", &format!(":{path}")])
+            .current_dir(root)
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap()
+}
+
+#[test]
+fn parses_group_positions() {
+    let diff = "diff --git a/a.rs b/a.rs\nindex 1111111..2222222 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -12 +12 @@\n-old\n+new\n";
+    let parsed = group(diff);
+    assert_eq!(parsed.file, "a.rs");
+    assert_eq!(parsed.old_start, 12);
+    assert_eq!(parsed.new_start, 12);
+    assert_eq!(parsed.removed, ["old"]);
+    assert_eq!(parsed.added, ["new"]);
+}
+
+#[test]
+fn replacement_is_not_a_deletion() {
+    assert_eq!(verdict_text("if a > b {", "if a < b {"), "if a > b {\n");
+}
+
+#[test]
+fn pure_deletion_is_staged() {
+    let diff = "diff --git a/a.rs b/a.rs\nindex 1111111..2222222 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +0,0 @@\n-if a > b {\n";
+    let old = "if a > b {\n";
+    let pair = SourceAnalysis::parse(old, "", "a.rs", Language::Rust.line_rules());
+    let parsed_group = group(diff);
+    let decision = decide(&parsed_group, &pair);
+    assert_eq!(stage_text(old, &decision), "");
+}
+
+#[test]
+fn argument_replacement_is_staged() {
+    assert_eq!(verdict_text("foo(a, b);", "foo(a, c);"), "foo(a, c);\n");
+    assert_eq!(verdict_text("&entry(", "&record("), "&record(\n");
+}
+
+#[test]
+fn field_replacement_is_staged() {
+    assert_eq!(
+        verdict_text("let x = entity.field1;", "let x = entity.field2.field1;"),
+        "let x = entity.field2.field1;\n"
+    );
+}
+
+#[test]
+fn blank_addition_is_staged() {
+    let old = "fn a() {}\nfn b() {}\n";
+    let new = "fn a() {}\n\nfn b() {}\n";
+    let diff = "diff --git a/a.rs b/a.rs\nindex 1111111..2222222 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -1,0 +2 @@\n+\n";
+    let pair = SourceAnalysis::parse(old, new, "a.rs", Language::Rust.line_rules());
+    let parsed_group = group(diff);
+    let decision = decide(&parsed_group, &pair);
+    assert_eq!(stage_text(old, &decision), new);
+}
+
+#[test]
+fn blank_replacement_in_mixed_group_is_staged() {
+    let diff = "diff --git a/a.rs b/a.rs\nindex 1111111..2222222 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -1,2 +1,2 @@\n-\n-if a > b {\n+if a < b {\n";
+    let old = "\nif a > b {\n";
+    let pair = SourceAnalysis::parse(old, "if a < b {\n", "a.rs", Language::Rust.line_rules());
+    let parsed_group = group(diff);
+    let decision = decide(&parsed_group, &pair);
+    assert_eq!(stage_text(old, &decision), "if a > b {\n");
+}
+
+#[test]
+fn pure_addition_is_skipped() {
+    let diff = "diff --git a/a.rs b/a.rs\nindex 1111111..2222222 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -0,0 +1 @@\n+let x = 1;\n";
+    let pair = SourceAnalysis::parse("", "let x = 1;\n", "a.rs", Language::Rust.line_rules());
+    let parsed_group = group(diff);
+    let decision = decide(&parsed_group, &pair);
+    assert_eq!(stage_text("", &decision), "");
+}
+
+#[test]
+fn import_addition_is_staged() {
+    let diff = "diff --git a/a.rs b/a.rs\nindex 1111111..2222222 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -0,0 +2 @@\n+    new::{ b ( c ) },\n";
+    let source = "use crate::{\n    new::{ b ( c ) },\n    keep,\n};\n";
+    let pair = SourceAnalysis::parse("", source, "a.rs", Language::Rust.line_rules());
+    let parsed_group = group(diff);
+    let decision = decide(&parsed_group, &pair);
+    assert_eq!(stage_text("", &decision), "    new::{ b ( c ) },\n");
+}
+
+#[test]
+fn interface_addition_is_staged() {
+    let root = repo("interface-addition");
+    let base =
+        "interface Props {\n    projects: Project[];\n    client?: string;\n}\n\nlet x = 1;\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "interface Props {\n    projects: Project[];\n    client?: string;\n    actor?: string;\n}\n\nlet x = 1;\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+    apply_plan(&root);
+    assert_eq!(staged(&root, "a.rs"), worktree);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn exported_interface_addition_is_staged() {
+    let root = repo("exported-interface-addition");
+    let base = "export interface ActivityView {\n\tsource: string;\n}\n\nlet x = 1;\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree =
+        "export interface ActivityView {\n\tsource: string;\n\tclient: string;\n}\n\nlet x = 1;\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+    apply_plan(&root);
+    assert_eq!(staged(&root, "a.rs"), worktree);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+fn stage_all(root: &Path) -> String {
+    apply_plan(root);
+    staged(root, "a.rs")
+}
+
+#[test]
+fn struct_definition_addition_is_staged() {
+    let root = repo("struct-addition");
+    let base = "let tail = 1;\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "#[derive(Serialize, JsonSchema)]\n#[serde(rename_all = \"camelCase\")]\npub struct Health {\n    pub ok: bool,\n    pub app: &'static str,\n}\n\nlet tail = 1;\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+    assert_eq!(stage_all(&root), worktree);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn struct_directives_and_fields_are_staged_and_other_changes_skipped() {
+    let root = repo("struct-changes");
+    let base = "#[derive(Serialize)]\n#[serde(rename_all = \"snake_case\")]\npub struct Health {\n    pub ok: bool,\n    pub app: &'static str,\n}\n\nlet tail = 1;\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "#[derive(Serialize, JsonSchema)]\n#[serde(rename_all = \"camelCase\")]\npub struct Health {\n    pub ok: bool,\n    pub version: &'static str,\n    pub instance_id: String,\n}\n\nlet tail = 2;\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+    let expected = "#[derive(Serialize, JsonSchema)]\n#[serde(rename_all = \"camelCase\")]\npub struct Health {\n    pub ok: bool,\n    pub version: &'static str,\n    pub instance_id: String,\n}\n\nlet tail = 1;\n";
+
+    assert_eq!(stage_all(&root), expected);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn enum_definition_addition_is_staged() {
+    let root = repo("enum-addition");
+    let base = "let tail = 1;\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "#[derive(Debug, Clone, PartialEq, Eq)]\npub enum UserAction {\n    List,\n    Add {\n        username: String,\n        admin: bool,\n    },\n    Reset {\n        username: String,\n    },\n    Grant {\n        username: String,\n        project_id: String,\n        role: String,\n    },\n    Revoke {\n        username: String,\n        project_id: String,\n    },\n    SetRole {\n        username: String,\n        admin: bool,\n    },\n}\n\nlet tail = 1;\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+    assert_eq!(stage_all(&root), worktree);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn enum_variant_changes_are_staged_and_other_changes_skipped() {
+    let root = repo("enum-changes");
+    let base = "#[derive(Debug, Clone, PartialEq, Eq)]\npub enum UserAction {\n    List,\n    Add { username: String },\n    Reset { username: String },\n}\n\nlet tail = 1;\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "#[derive(Debug, Clone, PartialEq, Eq)]\npub enum UserAction {\n    List,\n    Add {\n        username: String,\n        admin: bool,\n    },\n    Reset {\n        username: String,\n    },\n}\n\nlet tail = 2;\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+    let expected = "#[derive(Debug, Clone, PartialEq, Eq)]\npub enum UserAction {\n    List,\n    Add {\n        username: String,\n        admin: bool,\n    },\n    Reset {\n        username: String,\n    },\n}\n\nlet tail = 1;\n";
+
+    assert_eq!(stage_all(&root), expected);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn multiline_import_replacement_at_end_is_fully_staged() {
+    let root = repo("multiline-import-eof");
+    let base = "pub mod validation;\n\npub use framework::*;\npub use registry::{DOCUMENTED_NAMES, dispatch, metadata, operation_schema, tool_schema};\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "pub mod validation;\n\npub use framework::*;\npub use registry::{\n    DOCUMENTED_NAMES, OperationSchema, dispatch, metadata, operation_schema, tool_schema,\n};\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+    assert_eq!(stage_all(&root), worktree);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn multiline_import_replacement_in_middle_keeps_following_lines() {
+    let root = repo("multiline-import-middle");
+    let base = "use a::{X};\nlet x = 1;\nfn tail() {}\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "use a::{\n    X,\n    Y,\n};\nlet x = 1;\nfn tail() {}\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+    assert_eq!(stage_all(&root), worktree);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn collapsed_import_replacement_is_fully_staged() {
+    let root = repo("collapsed-import");
+    let base = "use a::{\n    X,\n    Y,\n};\nlet x = 1;\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "use a::{X, Y};\nlet x = 1;\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+    assert_eq!(stage_all(&root), worktree);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn destructuring_addition_is_staged() {
+    let root = repo("destructuring-addition");
+    let base = "let {\n    projects,\n    activeProject,\n}: Props = $props();\n\nlet x = 1;\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "let {\n    projects,\n    activeProject,\n    actor = $bindable(\"\"),\n}: Props = $props();\n\nlet x = 1;\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+    apply_plan(&root);
+    assert_eq!(staged(&root, "a.rs"), worktree);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn new_let_else_access_check_stays_unstaged_while_signature_change_is_staged() {
+    let root = repo("new-let-else");
+    let base = "async fn delete_attachment(mut sql: impl Sql, id: &AttachmentId) -> Result<Attachment> {\n    let mut conn = sql.conn().await?;\n    let row = row_by_id(&mut *conn, id).await?;\n    Ok(row)\n}\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "async fn delete_attachment(\n    mut sql: impl Sql,\n    caller: &crate::Caller,\n    id: &AttachmentId,\n) -> Result<Attachment> {\n    let mut conn = sql.conn().await?;\n    let Some(project) = crate::access::resolve::project_of_attachment(&mut conn, id).await? else {\n        return Err(DomainError::AttachmentNotFound(id.to_string()).into());\n    };\n    let _write = caller.write(&project)?;\n    let row = row_by_id(&mut *conn, id).await?;\n    Ok(row)\n}\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+    let expected = "async fn delete_attachment(\n    mut sql: impl Sql,\n    caller: &crate::Caller,\n    id: &AttachmentId,\n) -> Result<Attachment> {\n    let mut conn = sql.conn().await?;\n    let row = row_by_id(&mut *conn, id).await?;\n    Ok(row)\n}\n";
+
+    assert_eq!(stage_all(&root), expected);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn private_function_signature_does_not_cover_preceding_code() {
+    let root = repo("private-signature-span");
+    let base =
+        "async fn first() {\n    let tail = 1;\n}\n\nasync fn second() {\n    let tail = 1;\n}\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "async fn first() {\n    let Some(project) = resolve().await else {\n        return Err(Error::NotFound);\n    };\n    let _write = caller.write(&project)?;\n    let tail = 1;\n}\n\nasync fn second() {\n    let tail = 1;\n}\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+    assert_eq!(stage_all(&root), base);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn private_function_signature_change_is_staged_without_body_logic() {
+    let root = repo("private-signature-change");
+    let base = "async fn first() {\n    let tail = 1;\n}\n\nasync fn second(mut sql: impl Sql) -> Result<()> {\n    let mut conn = sql.conn().await?;\n    let tail = 1;\n    Ok(())\n}\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "async fn first() {\n    let tail = 2;\n}\n\nasync fn second(\n    mut sql: impl Sql,\n    caller: &crate::Caller,\n) -> Result<()> {\n    let mut conn = sql.conn().await?;\n    let Some(project) = resolve().await else {\n        return Err(Error::NotFound);\n    };\n    let tail = 1;\n    Ok(())\n}\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+    let expected = "async fn first() {\n    let tail = 1;\n}\n\nasync fn second(\n    mut sql: impl Sql,\n    caller: &crate::Caller,\n) -> Result<()> {\n    let mut conn = sql.conn().await?;\n    let tail = 1;\n    Ok(())\n}\n";
+
+    assert_eq!(stage_all(&root), expected);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn existing_rust_destructuring_binding_change_is_staged() {
+    let root = repo("rust-destructuring-binding");
+    let base = "fn run() {\n    let (first, second) = pair();\n    let tail = 1;\n}\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "fn run() {\n    let (first, second, third) = pair();\n    let tail = 1;\n}\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+    assert_eq!(stage_all(&root), worktree);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn new_multiline_rust_destructuring_statement_is_not_partially_staged() {
+    let root = repo("new-rust-destructuring");
+    let base = "fn run() {\n    let tail = 1;\n}\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "fn run() {\n    let Some(project) = resolve().await else {\n        return Err(Error::NotFound);\n    };\n    let tail = 1;\n}\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+    assert_eq!(stage_all(&root), base);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn ts_destructuring_logic_change_is_not_staged_and_binding_change_is_staged() {
+    let root = repo("ts-destructuring");
+    let base = "export function run() {\n\tconst { client } = props;\n\treturn client;\n}\n";
+    std::fs::write(root.join("a.ts"), base).unwrap();
+    git(&root, &["add", "a.ts"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let stage = |worktree: &str| {
+        std::fs::write(root.join("a.ts"), worktree).unwrap();
+        apply_plan(&root);
+        staged(&root, "a.ts")
+    };
+    let new_declaration = "export function run() {\n\tconst { client } = props;\n\tconst { actor } = build();\n\treturn client;\n}\n";
+    assert_eq!(stage(new_declaration), base);
+
+    let new_initializer =
+        "export function run() {\n\tconst { client } = other();\n\treturn client;\n}\n";
+    assert_eq!(stage(new_initializer), base);
+
+    let new_binding =
+        "export function run() {\n\tconst { client, actor } = props;\n\treturn client;\n}\n";
+    assert_eq!(stage(new_binding), new_binding);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn type_and_parameter_additions_are_staged() {
+    let root = repo("type-parameter");
+    let base =
+        "type Props = {\n    client: string;\n};\n\nconst f = ({ client }: Props) => client;\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "type Props = {\n    client: string;\n    actor: string;\n};\n\nconst f = ({ client, actor }: Props) => client;\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+    apply_plan(&root);
+    assert_eq!(staged(&root, "a.rs"), worktree);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn apply_stages_deleted_call_argument_in_place() {
+    let root = repo("call-argument");
+    let base = "fn main() {\n    record_request(\n        &db,\n        &entry(\n            \"attachments_add\",\n            json!({\"title\": \"visible\"}),\n        ),\n        at(4, 1),\n    )\n}\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let expected = "fn main() {\n    record_request(\n        &db,\n        &record(\n            \"attachments_add\",\n            json!({\"title\": \"visible\"}),\n        ),\n    )\n}\n";
+    std::fs::write(root.join("a.rs"), expected).unwrap();
+
+    apply_plan(&root);
+    assert_eq!(staged(&root, "a.rs"), expected);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn expanded_call_with_added_argument_is_staged() {
+    let root = repo("expanded-call");
+    let base = "async fn run() {\n    let outcome = restore_snapshot_offline(&source, &db_path, &dir.join(\"backups\"), at(4))\n        .await\n        .unwrap();\n    let tail = 1;\n}\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "async fn run() {\n    let outcome = restore_snapshot_offline(\n        &source,\n        &db_path,\n        &dir.join(\"backups\"),\n        at(4),\n        &crate::test_support::admin_grant(),\n    )\n        .await\n        .unwrap();\n    let tail = 2;\n}\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+    let expected = "async fn run() {\n    let outcome = restore_snapshot_offline(\n        &source,\n        &db_path,\n        &dir.join(\"backups\"),\n        at(4),\n        &crate::test_support::admin_grant(),\n    )\n        .await\n        .unwrap();\n    let tail = 1;\n}\n";
+
+    assert_eq!(stage_all(&root), expected);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn expanded_call_inside_assert_macro_is_staged() {
+    let root = repo("macro-expanded-call");
+    let base = "async fn run() {\n    assert!(\n        search_request_log(&db, &RequestLogFilter::default(), limit, offset)\n            .await\n            .is_err()\n    );\n    let tail = 1;\n}\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "async fn run() {\n    assert!(\n        search_request_log(\n            &db,\n            &crate::test_support::admin_grant(),\n            &RequestLogFilter::default(),\n            limit,\n            offset\n        )\n        .await\n        .is_err()\n    );\n    let tail = 2;\n}\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+    let expected = "async fn run() {\n    assert!(\n        search_request_log(\n            &db,\n            &crate::test_support::admin_grant(),\n            &RequestLogFilter::default(),\n            limit,\n            offset\n        )\n        .await\n        .is_err()\n    );\n    let tail = 1;\n}\n";
+
+    assert_eq!(stage_all(&root), expected);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn logic_change_inside_assert_macro_is_not_staged() {
+    let root = repo("macro-logic-change");
+    let base = "async fn run() {\n    assert!(\n        !check(&db)\n            .await\n    );\n    let tail = 1;\n}\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "async fn run() {\n    assert!(\n        check(&db)\n            .await\n    );\n    let tail = 2;\n}\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+    assert_eq!(stage_all(&root), base);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn multiline_macro_body_change_is_not_staged() {
+    let root = repo("multiline-macro");
+    let base = "fn run() {\n    log!(\n        first,\n    );\n    let tail = 1;\n}\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree =
+        "fn run() {\n    log!(\n        first,\n        second,\n    );\n    let tail = 2;\n}\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+    assert_eq!(stage_all(&root), base);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn reindented_call_chain_with_added_argument_is_staged() {
+    let root = repo("reindented-call-chain");
+    let base = "async fn run() {\n    let outcome = restore_snapshot_offline(&source, &db_path, &dir.join(\"backups\"), at(4))\n            .await\n            .unwrap();\n    let tail = 1;\n}\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "async fn run() {\n    let outcome = restore_snapshot_offline(\n            &source,\n            &db_path,\n            &dir.join(\"backups\"),\n            at(4),\n            &crate::test_support::admin_grant(),\n        )\n        .await\n        .unwrap();\n    let tail = 2;\n}\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+    let expected = "async fn run() {\n    let outcome = restore_snapshot_offline(\n            &source,\n            &db_path,\n            &dir.join(\"backups\"),\n            at(4),\n            &crate::test_support::admin_grant(),\n        )\n        .await\n        .unwrap();\n    let tail = 1;\n}\n";
+
+    assert_eq!(stage_all(&root), expected);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn inserted_multiline_call_argument_is_staged() {
+    let root = repo("inserted-call-argument");
+    let base = "fn run() {\n    restore_snapshot_offline(\n        &source,\n        &db_path,\n        at(4),\n    );\n}\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "fn run() {\n    restore_snapshot_offline(\n        &source,\n        &db_path,\n        at(4),\n        &crate::test_support::admin_grant(),\n    );\n}\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+    assert_eq!(stage_all(&root), worktree);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn inserted_call_argument_with_array_literal_is_staged() {
+    let root = repo("inserted-array-argument");
+    let base = "fn run() {\n    create_document(\n        &db,\n        \"Guide\",\n    );\n}\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "fn run() {\n    create_document(\n        &db,\n        &caller(&[\"log\"]),\n        \"Guide\",\n    );\n}\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+    assert_eq!(stage_all(&root), worktree);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn new_multiline_call_is_not_staged() {
+    let root = repo("new-multiline-call");
+    let base = "fn run() {\n    let tail = 1;\n}\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "fn run() {\n    restore_snapshot_offline(\n        &source,\n        &db_path,\n        at(4),\n    );\n    let tail = 1;\n}\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+    assert_eq!(stage_all(&root), base);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn mixed_group_leaves_replacement_and_deletion_unstaged() {
+    let root = repo("mixed-group");
+    let base = "fn main() {\n    if a > b {\n        let x = 1;\n    }\n}\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "fn main() {\n    if a < b {\n    }\n}\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+    apply_plan(&root);
+
+    let index = staged(&root, "a.rs");
+    assert_eq!(index, base);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn collapsed_call_argument_is_staged() {
+    let diff = "diff --git a/a.rs b/a.rs\nindex 1111111..2222222 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -2,3 +2 @@\n-    let mut query = QueryBuilder::<Sqlite>::new(\n-        \"SELECT created_at FROM activity\",\n-    );\n+    let mut query = QueryBuilder::<Sqlite>::new(activity_columns());\n";
+    let old = "fn build() {\n    let mut query = QueryBuilder::<Sqlite>::new(\n        \"SELECT created_at FROM activity\",\n    );\n}\n";
+    let new =
+        "fn build() {\n    let mut query = QueryBuilder::<Sqlite>::new(activity_columns());\n}\n";
+    let pair = SourceAnalysis::parse(old, new, "a.rs", Language::Rust.line_rules());
+    let parsed_group = group(diff);
+    let decision = decide(&parsed_group, &pair);
+    assert_eq!(stage_text(old, &decision), new);
+}
+
+#[test]
+fn apply_stages_collapsed_call_argument() {
+    let root = repo("collapsed-call");
+    let base = "fn build() {\n    let mut query = QueryBuilder::<Sqlite>::new(\n        \"SELECT created_at, source, client, op, entity FROM activity WHERE 1 = 1\",\n    );\n}\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree =
+        "fn build() {\n    let mut query = QueryBuilder::<Sqlite>::new(activity_columns());\n}\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+    apply_plan(&root);
+    assert_eq!(staged(&root, "a.rs"), worktree);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn rejected_replacement_keeps_the_old_line() {
+    let root = repo("rejected-replacement");
+    let base = "fn main() {\n    if a > b {\n        let x = 1;\n    }\n}\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "fn main() {\n    if a < b {\n        let x = 2;\n    }\n}\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+    let plan = build_plan(&root);
+    assert_eq!(plan.summary().accepted, 0);
+    plan.apply().unwrap();
+    assert_eq!(staged(&root, "a.rs"), base);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn groups_keep_carriage_returns() {
+    let diff = "diff --git a/a.rs b/a.rs\nindex 1111111..2222222 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-old\r\n+new\r\n";
+    let parsed = group(diff);
+    assert_eq!(parsed.removed, ["old\r"]);
+    assert_eq!(parsed.added, ["new\r"]);
+}
+
+#[test]
+fn signature_parameter_and_body_argument_are_staged_together() {
+    let root = repo("signature-parameter");
+    let base = "pub async fn read_attachment_file(\n    db: &Db,\n    media_dir: &Path,\n    id: &AttachmentId,\n) -> Result<AttachmentContents> {\n    if a > b {\n        read_stored(db, media_dir, id, false).await\n    }\n}\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "pub async fn read_attachment_file(\n    db: &Db,\n    media_dir: &Path,\n    id: &AttachmentId,\n    scope: &ReadScope,\n) -> Result<AttachmentContents> {\n    if a < b {\n        read_stored(db, media_dir, id, false, scope).await\n    }\n}\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+    let expected = "pub async fn read_attachment_file(\n    db: &Db,\n    media_dir: &Path,\n    id: &AttachmentId,\n    scope: &ReadScope,\n) -> Result<AttachmentContents> {\n    if a > b {\n        read_stored(db, media_dir, id, false, scope).await\n    }\n}\n";
+
+    assert_eq!(stage_all(&root), expected);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn single_line_signature_change_is_staged_and_body_change_is_not() {
+    let root = repo("single-line-signature");
+    let base = "fn compute(a: u32) -> u32 { a + 1 }\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "fn compute(a: u32, b: u32) -> u32 { a + 1 }\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+    assert_eq!(stage_all(&root), worktree);
+
+    let mixed = "fn compute(a: u32, b: u32) -> u32 { a + 2 }\n";
+    std::fs::write(root.join("a.rs"), mixed).unwrap();
+    assert_eq!(stage_all(&root), worktree);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn new_function_after_trait_method_is_not_staged() {
+    let root = repo("new-function-after-trait");
+    let base = "trait T {\n    fn old();\n}\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "trait T {\n    fn old();\n    fn new(\n        a: u32,\n    ) {\n        todo!();\n    }\n}\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+    assert_eq!(stage_all(&root), base);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn arrow_parameter_addition_is_staged() {
+    let root = repo("arrow-parameter");
+    let base = "const read = (\n    client: string,\n) => client;\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "const read = (\n    client: string,\n    role: string,\n) => client;\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+    assert_eq!(stage_all(&root), worktree);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn new_arrow_function_is_not_staged() {
+    let root = repo("new-arrow");
+    let base = "const keep = 1;\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "const keep = 1;\nconst read = (\n    client: string,\n) => client;\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+    assert_eq!(stage_all(&root), base);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn char_changes_refuses_huge_lines() {
+    let left = "a".repeat(3000);
+    let right = "b".repeat(3000);
+    assert!(char_changes(&left, &right).is_none());
+    let old = FileSyntax::parse(&left, Language::Rust.line_rules());
+    let new = FileSyntax::parse(&right, Language::Rust.line_rules());
+    assert!(!pair_accepts(&old.lines[0], &new.lines[0], true));
+}
+
+#[test]
+fn build_content_keeps_raw_bytes_and_crlf() {
+    let edit = FileEdit::default();
+    assert_eq!(build_content(b"", &edit), Vec::<u8>::new());
+    assert_eq!(build_content(b"no-newline", &edit), b"no-newline");
+    let raw = b"caf\xe9\r\nnext\n";
+    assert_eq!(build_content(raw, &edit), raw);
+
+    let mut replace = FileEdit::default();
+    replace.remove.insert(1);
+    replace.replace.insert(1, "new\r".to_string());
+    assert_eq!(
+        build_content(b"old\r\nkeep\r\n", &replace),
+        b"new\r\nkeep\r\n"
+    );
+}
+
+#[test]
+fn ast_stages_field_replacement_and_skips_logic_changes() {
+    let root = repo("ast-field");
+    let base = "fn run(entity: &Entity) {\n    let value = entity.field1;\n    if a > b {\n        use_value(value);\n    }\n}\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "fn run(entity: &Entity) {\n    let value = entity.field2.field1;\n    if a < b {\n        use_value(value);\n    }\n}\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+    let expected = "fn run(entity: &Entity) {\n    let value = entity.field2.field1;\n    if a > b {\n        use_value(value);\n    }\n}\n";
+
+    assert_eq!(stage_all(&root), expected);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn ast_skips_macro_body_and_statement_changes() {
+    let root = repo("ast-macro");
+    let base = "fn run() {\n    log!(first);\n    let tail = 1;\n}\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "fn run() {\n    log!(first, second);\n    let tail = 2;\n    extra();\n}\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+    assert_eq!(stage_all(&root), base);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn ast_skips_deleted_statement() {
+    let root = repo("ast-delete-logic");
+    let base = "fn run() {\n    first();\n    second();\n}\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "fn run() {\n    first();\n}\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+    assert_eq!(stage_all(&root), base);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn ast_script_stages_declarations_arguments_arrays_and_skips_conditions() {
+    let root = repo("ast-ts");
+    let base = "interface Props {\n\tclient: string;\n}\n\nexport function run(db: Db) {\n\tconst items = [1, 2];\n\tif (a > b) {\n\t\tload(db, items);\n\t}\n}\n";
+    std::fs::write(root.join("a.ts"), base).unwrap();
+    git(&root, &["add", "a.ts"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "import { helper } from \"./helper\";\n\ninterface Props {\n\tclient: string;\n\tactor: string;\n}\n\nexport function run(db: Db) {\n\tconst items = [1, 2, 3];\n\tif (a < b) {\n\t\tload(\n\t\t\tdb,\n\t\t\titems,\n\t\t\thelper(),\n\t\t);\n\t}\n}\n";
+    std::fs::write(root.join("a.ts"), worktree).unwrap();
+    let expected = "import { helper } from \"./helper\";\n\ninterface Props {\n\tclient: string;\n\tactor: string;\n}\n\nexport function run(db: Db) {\n\tconst items = [1, 2, 3];\n\tif (a > b) {\n\t\tload(\n\t\t\tdb,\n\t\t\titems,\n\t\t\thelper(),\n\t\t);\n\t}\n}\n";
+
+    apply_plan(&root);
+    assert_eq!(staged(&root, "a.ts"), expected);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn ast_jsx_stages_attribute_addition() {
+    let root = repo("ast-tsx");
+    let base = "export function View({ title }: Props) {\n\treturn <button title={title}>run</button>;\n}\n";
+    std::fs::write(root.join("a.tsx"), base).unwrap();
+    git(&root, &["add", "a.tsx"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "export function View({ title }: Props) {\n\treturn <button title={title} disabled>run</button>;\n}\n";
+    std::fs::write(root.join("a.tsx"), worktree).unwrap();
+    apply_plan(&root);
+    assert_eq!(staged(&root, "a.tsx"), worktree);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn ast_ts_arrow_and_destructuring_changes_are_staged() {
+    let root = repo("ast-ts-arrow");
+    let base =
+        "type Props = {\n\tclient: string;\n};\n\nconst read = ({ client }: Props) => client;\n";
+    std::fs::write(root.join("a.ts"), base).unwrap();
+    git(&root, &["add", "a.ts"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "type Props = {\n\tclient: string;\n\tactor: string;\n};\n\nconst read = ({ client, actor }: Props) => client;\n";
+    std::fs::write(root.join("a.ts"), worktree).unwrap();
+    apply_plan(&root);
+    assert_eq!(staged(&root, "a.ts"), worktree);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn apply_rejects_index_changed_after_plan() {
+    let root = repo("index-changed");
+    let base = "fn run() {\n    foo(a);\n}\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "fn run() {\n    foo(b);\n}\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+    let plan = build_plan(&root);
+    assert_eq!(plan.summary().accepted, 1);
+
+    let changed = "fn run() {\n    foo(c);\n}\n";
+    std::fs::write(root.join("a.rs"), changed).unwrap();
+    git(&root, &["add", "a.rs"]);
+    let error = plan.apply().unwrap_err();
+    assert!(error.to_string().contains("changed since plan"), "{error}");
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn apply_reports_missing_index_entry() {
+    let root = repo("missing-entry");
+    let group = Group {
+        file: "missing.rs".to_string(),
+        old_start: 1,
+        new_start: 1,
+        removed: vec!["old".to_string()],
+        added: Vec::new(),
+    };
+    let decision = Decision::from_lines(&group, &[true], &[], &[None], &[]);
+    assert!(decision.any());
+    let error = stage_accepted(&root, &[(group, decision)], &BTreeMap::new()).unwrap_err();
+    assert!(
+        error.to_string().contains("git ls-files --stage"),
+        "{error}"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
