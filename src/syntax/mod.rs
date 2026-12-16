@@ -1,22 +1,15 @@
 mod language;
 mod lines;
+mod markup;
 mod rust;
 mod script;
 
 use std::ops::Range;
 
-pub(crate) use language::Language;
-pub(crate) use lines::{CellKind, FileSyntax, SourceRules, SyntaxLine};
-
-impl Language {
-    fn parse(self, source: &str, file: &str) -> Option<SyntaxModel> {
-        match self {
-            Self::Rust => rust::parse(source),
-            Self::JsTs => script::parse(source, file),
-            _ => None,
-        }
-    }
-}
+pub(crate) use language::{Language, SyntaxFamily};
+#[cfg(test)]
+pub(crate) use lines::rust as rust_lines;
+pub(crate) use lines::{CellKind, FileSyntax, SyntaxLine};
 
 #[derive(Debug, Clone)]
 pub(crate) enum SourceAnalysis {
@@ -24,33 +17,49 @@ pub(crate) enum SourceAnalysis {
         old: SyntaxModel,
         new: SyntaxModel,
     },
-    Lines {
-        rules: SourceRules,
+    Fallback {
         old: FileSyntax,
         new: FileSyntax,
+    },
+    Markup {
+        old: markup::MarkupSyntax,
+        new: markup::MarkupSyntax,
     },
 }
 
 impl SourceAnalysis {
-    pub(crate) fn parse(old: &str, new: &str, file: &str, rules: SourceRules) -> Self {
-        let language = match rules {
-            SourceRules::Rust => Some(Language::Rust),
-            SourceRules::JsTs => Some(Language::JsTs),
-            SourceRules::Markup => None,
-        };
-        if let Some(language) = language
-            && let Some(old_model) = language.parse(old, file)
-            && let Some(new_model) = language.parse(new, file)
-        {
-            return Self::Parsed {
-                old: old_model,
-                new: new_model,
-            };
-        }
-        Self::Lines {
-            rules,
-            old: FileSyntax::parse(old, rules),
-            new: FileSyntax::parse(new, rules),
+    pub(crate) fn parse(old: &str, new: &str, file: &str, family: SyntaxFamily) -> Self {
+        match family {
+            SyntaxFamily::Rust => {
+                if let (Some(old_model), Some(new_model)) = (rust::parse(old), rust::parse(new)) {
+                    return Self::Parsed {
+                        old: old_model,
+                        new: new_model,
+                    };
+                }
+                Self::Fallback {
+                    old: lines::rust::parse(old),
+                    new: lines::rust::parse(new),
+                }
+            }
+            SyntaxFamily::Script => {
+                if let (Some(old_model), Some(new_model)) =
+                    (script::parse(old, file), script::parse(new, file))
+                {
+                    return Self::Parsed {
+                        old: old_model,
+                        new: new_model,
+                    };
+                }
+                Self::Fallback {
+                    old: lines::script::parse(old),
+                    new: lines::script::parse(new),
+                }
+            }
+            SyntaxFamily::Markup(kind) => Self::Markup {
+                old: markup::parse(old, kind),
+                new: markup::parse(new, kind),
+            },
         }
     }
 }

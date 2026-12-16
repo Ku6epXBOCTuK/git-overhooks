@@ -10,7 +10,7 @@ use crate::{
         plan::{StagePlan, plan},
         policy::FilePolicy,
     },
-    syntax::{FileSyntax, Language, SourceAnalysis, SourceRules},
+    syntax::{Language, SourceAnalysis, SyntaxFamily, rust_lines},
 };
 
 #[test]
@@ -29,7 +29,7 @@ fn file_policy_routes_manifests_sources_markup_and_text() {
     for (language, extension) in Language::extensions() {
         let file = format!("web/app.{extension}");
         let expected = language
-            .source_rules()
+            .syntax_family()
             .map_or(FilePolicy::Review, FilePolicy::Source);
         assert_eq!(FilePolicy::from_path(&file), expected, "{file}");
     }
@@ -58,7 +58,7 @@ fn stage_text(source: &str, decision: &Decision) -> String {
 fn verdict_text(old: &str, new: &str) -> String {
     let old_source = format!("{old}\n");
     let new_source = format!("{new}\n");
-    let pair = SourceAnalysis::parse(&old_source, &new_source, "a.rs", SourceRules::Rust);
+    let pair = SourceAnalysis::parse(&old_source, &new_source, "a.rs", SyntaxFamily::Rust);
     let parsed_group = group(&replacement(old, new));
     let decision = decide(&parsed_group, &pair);
     stage_text(&old_source, &decision)
@@ -128,7 +128,7 @@ fn replacement_is_not_a_deletion() {
 fn pure_deletion_is_staged() {
     let diff = "diff --git a/a.rs b/a.rs\nindex 1111111..2222222 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +0,0 @@\n-if a > b {\n";
     let old = "if a > b {\n";
-    let pair = SourceAnalysis::parse(old, "", "a.rs", SourceRules::Rust);
+    let pair = SourceAnalysis::parse(old, "", "a.rs", SyntaxFamily::Rust);
     let parsed_group = group(diff);
     let decision = decide(&parsed_group, &pair);
     assert_eq!(stage_text(old, &decision), "");
@@ -153,7 +153,7 @@ fn blank_addition_is_staged() {
     let old = "fn a() {}\nfn b() {}\n";
     let new = "fn a() {}\n\nfn b() {}\n";
     let diff = "diff --git a/a.rs b/a.rs\nindex 1111111..2222222 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -1,0 +2 @@\n+\n";
-    let pair = SourceAnalysis::parse(old, new, "a.rs", SourceRules::Rust);
+    let pair = SourceAnalysis::parse(old, new, "a.rs", SyntaxFamily::Rust);
     let parsed_group = group(diff);
     let decision = decide(&parsed_group, &pair);
     assert_eq!(stage_text(old, &decision), new);
@@ -163,7 +163,7 @@ fn blank_addition_is_staged() {
 fn blank_replacement_in_mixed_group_is_staged() {
     let diff = "diff --git a/a.rs b/a.rs\nindex 1111111..2222222 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -1,2 +1,2 @@\n-\n-if a > b {\n+if a < b {\n";
     let old = "\nif a > b {\n";
-    let pair = SourceAnalysis::parse(old, "if a < b {\n", "a.rs", SourceRules::Rust);
+    let pair = SourceAnalysis::parse(old, "if a < b {\n", "a.rs", SyntaxFamily::Rust);
     let parsed_group = group(diff);
     let decision = decide(&parsed_group, &pair);
     assert_eq!(stage_text(old, &decision), "if a > b {\n");
@@ -172,7 +172,7 @@ fn blank_replacement_in_mixed_group_is_staged() {
 #[test]
 fn pure_addition_is_skipped() {
     let diff = "diff --git a/a.rs b/a.rs\nindex 1111111..2222222 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -0,0 +1 @@\n+let x = 1;\n";
-    let pair = SourceAnalysis::parse("", "let x = 1;\n", "a.rs", SourceRules::Rust);
+    let pair = SourceAnalysis::parse("", "let x = 1;\n", "a.rs", SyntaxFamily::Rust);
     let parsed_group = group(diff);
     let decision = decide(&parsed_group, &pair);
     assert_eq!(stage_text("", &decision), "");
@@ -182,7 +182,7 @@ fn pure_addition_is_skipped() {
 fn import_addition_is_staged() {
     let diff = "diff --git a/a.rs b/a.rs\nindex 1111111..2222222 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -0,0 +2 @@\n+    new::{ b ( c ) },\n";
     let source = "use crate::{\n    new::{ b ( c ) },\n    keep,\n};\n";
-    let pair = SourceAnalysis::parse("", source, "a.rs", SourceRules::Rust);
+    let pair = SourceAnalysis::parse("", source, "a.rs", SyntaxFamily::Rust);
     let parsed_group = group(diff);
     let decision = decide(&parsed_group, &pair);
     assert_eq!(stage_text("", &decision), "    new::{ b ( c ) },\n");
@@ -193,14 +193,14 @@ fn interface_addition_is_staged() {
     let root = repo("interface-addition");
     let base =
         "interface Props {\n    projects: Project[];\n    client?: string;\n}\n\nlet x = 1;\n";
-    std::fs::write(root.join("a.rs"), base).unwrap();
-    git(&root, &["add", "a.rs"]);
+    std::fs::write(root.join("a.ts"), base).unwrap();
+    git(&root, &["add", "a.ts"]);
     git(&root, &["commit", "-qm", "base"]);
     let worktree = "interface Props {\n    projects: Project[];\n    client?: string;\n    actor?: string;\n}\n\nlet x = 1;\n";
-    std::fs::write(root.join("a.rs"), worktree).unwrap();
+    std::fs::write(root.join("a.ts"), worktree).unwrap();
 
     apply_plan(&root);
-    assert_eq!(staged(&root, "a.rs"), worktree);
+    assert_eq!(staged(&root, "a.ts"), worktree);
 
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -209,15 +209,15 @@ fn interface_addition_is_staged() {
 fn exported_interface_addition_is_staged() {
     let root = repo("exported-interface-addition");
     let base = "export interface ActivityView {\n\tsource: string;\n}\n\nlet x = 1;\n";
-    std::fs::write(root.join("a.rs"), base).unwrap();
-    git(&root, &["add", "a.rs"]);
+    std::fs::write(root.join("a.ts"), base).unwrap();
+    git(&root, &["add", "a.ts"]);
     git(&root, &["commit", "-qm", "base"]);
     let worktree =
         "export interface ActivityView {\n\tsource: string;\n\tclient: string;\n}\n\nlet x = 1;\n";
-    std::fs::write(root.join("a.rs"), worktree).unwrap();
+    std::fs::write(root.join("a.ts"), worktree).unwrap();
 
     apply_plan(&root);
-    assert_eq!(staged(&root, "a.rs"), worktree);
+    assert_eq!(staged(&root, "a.ts"), worktree);
 
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -225,6 +225,11 @@ fn exported_interface_addition_is_staged() {
 fn stage_all(root: &Path) -> String {
     apply_plan(root);
     staged(root, "a.rs")
+}
+
+fn staged_after_plan(root: &Path, path: &str) -> String {
+    apply_plan(root);
+    staged(root, path)
 }
 
 #[test]
@@ -331,14 +336,14 @@ fn collapsed_import_replacement_is_fully_staged() {
 fn destructuring_addition_is_staged() {
     let root = repo("destructuring-addition");
     let base = "let {\n    projects,\n    activeProject,\n}: Props = $props();\n\nlet x = 1;\n";
-    std::fs::write(root.join("a.rs"), base).unwrap();
-    git(&root, &["add", "a.rs"]);
+    std::fs::write(root.join("a.ts"), base).unwrap();
+    git(&root, &["add", "a.ts"]);
     git(&root, &["commit", "-qm", "base"]);
     let worktree = "let {\n    projects,\n    activeProject,\n    actor = $bindable(\"\"),\n}: Props = $props();\n\nlet x = 1;\n";
-    std::fs::write(root.join("a.rs"), worktree).unwrap();
+    std::fs::write(root.join("a.ts"), worktree).unwrap();
 
     apply_plan(&root);
-    assert_eq!(staged(&root, "a.rs"), worktree);
+    assert_eq!(staged(&root, "a.ts"), worktree);
 
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -446,14 +451,14 @@ fn type_and_parameter_additions_are_staged() {
     let root = repo("type-parameter");
     let base =
         "type Props = {\n    client: string;\n};\n\nconst f = ({ client }: Props) => client;\n";
-    std::fs::write(root.join("a.rs"), base).unwrap();
-    git(&root, &["add", "a.rs"]);
+    std::fs::write(root.join("a.ts"), base).unwrap();
+    git(&root, &["add", "a.ts"]);
     git(&root, &["commit", "-qm", "base"]);
     let worktree = "type Props = {\n    client: string;\n    actor: string;\n};\n\nconst f = ({ client, actor }: Props) => client;\n";
-    std::fs::write(root.join("a.rs"), worktree).unwrap();
+    std::fs::write(root.join("a.ts"), worktree).unwrap();
 
     apply_plan(&root);
-    assert_eq!(staged(&root, "a.rs"), worktree);
+    assert_eq!(staged(&root, "a.ts"), worktree);
 
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -614,7 +619,7 @@ fn collapsed_call_argument_is_staged() {
     let old = "fn build() {\n    let mut query = QueryBuilder::<Sqlite>::new(\n        \"SELECT created_at FROM activity\",\n    );\n}\n";
     let new =
         "fn build() {\n    let mut query = QueryBuilder::<Sqlite>::new(activity_columns());\n}\n";
-    let pair = SourceAnalysis::parse(old, new, "a.rs", SourceRules::Rust);
+    let pair = SourceAnalysis::parse(old, new, "a.rs", SyntaxFamily::Rust);
     let parsed_group = group(diff);
     let decision = decide(&parsed_group, &pair);
     assert_eq!(stage_text(old, &decision), new);
@@ -713,13 +718,13 @@ fn new_function_after_trait_method_is_not_staged() {
 fn arrow_parameter_addition_is_staged() {
     let root = repo("arrow-parameter");
     let base = "const read = (\n    client: string,\n) => client;\n";
-    std::fs::write(root.join("a.rs"), base).unwrap();
-    git(&root, &["add", "a.rs"]);
+    std::fs::write(root.join("a.ts"), base).unwrap();
+    git(&root, &["add", "a.ts"]);
     git(&root, &["commit", "-qm", "base"]);
     let worktree = "const read = (\n    client: string,\n    role: string,\n) => client;\n";
-    std::fs::write(root.join("a.rs"), worktree).unwrap();
+    std::fs::write(root.join("a.ts"), worktree).unwrap();
 
-    assert_eq!(stage_all(&root), worktree);
+    assert_eq!(staged_after_plan(&root, "a.ts"), worktree);
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -727,13 +732,13 @@ fn arrow_parameter_addition_is_staged() {
 fn new_arrow_function_is_not_staged() {
     let root = repo("new-arrow");
     let base = "const keep = 1;\n";
-    std::fs::write(root.join("a.rs"), base).unwrap();
-    git(&root, &["add", "a.rs"]);
+    std::fs::write(root.join("a.ts"), base).unwrap();
+    git(&root, &["add", "a.ts"]);
     git(&root, &["commit", "-qm", "base"]);
     let worktree = "const keep = 1;\nconst read = (\n    client: string,\n) => client;\n";
-    std::fs::write(root.join("a.rs"), worktree).unwrap();
+    std::fs::write(root.join("a.ts"), worktree).unwrap();
 
-    assert_eq!(stage_all(&root), base);
+    assert_eq!(staged_after_plan(&root, "a.ts"), base);
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -742,8 +747,8 @@ fn char_changes_refuses_huge_lines() {
     let left = "a".repeat(3000);
     let right = "b".repeat(3000);
     assert!(char_changes(&left, &right).is_none());
-    let old = FileSyntax::parse(&left, SourceRules::Rust);
-    let new = FileSyntax::parse(&right, SourceRules::Rust);
+    let old = rust_lines::parse(&left);
+    let new = rust_lines::parse(&right);
     assert!(!pair_accepts(&old.lines[0], &new.lines[0], true));
 }
 
@@ -891,5 +896,76 @@ fn apply_reports_missing_index_entry() {
         "{error}"
     );
 
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn rust_fallback_stages_declarations_and_signatures() {
+    let root = repo("rust-fallback");
+    let base = "let broken = 1;\npub struct Health {\n    pub ok: bool,\n}\npub async fn load(\n    id: u32,\n) -> u32 {\n    id\n}\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "let broken = 1;\npub struct Health {\n    pub ok: bool,\n    pub app: String,\n}\npub async fn load(\n    id: u32,\n    name: &str,\n) -> u32 {\n    id\n}\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+    assert_eq!(staged_after_plan(&root, "a.rs"), worktree);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn script_fallback_stages_declarations_and_signatures() {
+    let root = repo("script-fallback");
+    let base = "const broken = ;\nexport interface Props {\n    client: string;\n}\n\nconst read = (\n    client: string,\n) => client;\n";
+    std::fs::write(root.join("a.ts"), base).unwrap();
+    git(&root, &["add", "a.ts"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "const broken = ;\nexport interface Props {\n    client: string;\n    actor: string;\n}\n\nconst read = (\n    client: string,\n    role: string,\n) => client;\n";
+    std::fs::write(root.join("a.ts"), worktree).unwrap();
+
+    assert_eq!(staged_after_plan(&root, "a.ts"), worktree);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn rust_fallback_ignores_script_declarations_and_arrows() {
+    let root = repo("rust-fallback-no-script");
+    let base = "let broken = 1;\ninterface Props {\n    client: string;\n}\nconst read = (\n    client: string,\n) => client;\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "let broken = 1;\ninterface Props {\n    client: string;\n    actor?: string;\n}\nconst read = (\n    client: string,\n    role: string,\n) => client;\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+    assert_eq!(staged_after_plan(&root, "a.rs"), base);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn script_fallback_ignores_rust_declarations() {
+    let root = repo("script-fallback-no-rust");
+    let base = "const broken = ;\npub struct Health {\n    pub ok: bool,\n}\n";
+    std::fs::write(root.join("a.ts"), base).unwrap();
+    git(&root, &["add", "a.ts"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree =
+        "const broken = ;\npub struct Health {\n    pub ok: bool,\n    pub app: String,\n}\n";
+    std::fs::write(root.join("a.ts"), worktree).unwrap();
+
+    assert_eq!(staged_after_plan(&root, "a.ts"), base);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn script_fallback_arrow_signature_handles_non_ascii_name() {
+    let root = repo("script-arrow-non-ascii");
+    let base = "const broken = ;\nconst переменная = (\n    cb = () => 1,\n) => cb();\n";
+    std::fs::write(root.join("a.ts"), base).unwrap();
+    git(&root, &["add", "a.ts"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "const broken = ;\nconst переменная = (\n    cb = () => 1,\n    extra: number,\n) => cb();\n";
+    std::fs::write(root.join("a.ts"), worktree).unwrap();
+
+    assert_eq!(staged_after_plan(&root, "a.ts"), worktree);
     let _ = std::fs::remove_dir_all(&root);
 }

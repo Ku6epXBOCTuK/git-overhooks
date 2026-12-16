@@ -1,6 +1,18 @@
 use std::path::Path;
 
-use super::SourceRules;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MarkupKind {
+    Component,
+    Document,
+    Styles,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SyntaxFamily {
+    Rust,
+    Script,
+    Markup(MarkupKind),
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Language {
@@ -65,11 +77,13 @@ impl Language {
             .map(|(language, _)| *language)
     }
 
-    pub(crate) fn source_rules(self) -> Option<SourceRules> {
+    pub(crate) fn syntax_family(self) -> Option<SyntaxFamily> {
         match self {
-            Self::Rust => Some(SourceRules::Rust),
-            Self::JsTs => Some(SourceRules::JsTs),
-            Self::ComponentScript | Self::Markup | Self::Css => Some(SourceRules::Markup),
+            Self::Rust => Some(SyntaxFamily::Rust),
+            Self::JsTs => Some(SyntaxFamily::Script),
+            Self::ComponentScript => Some(SyntaxFamily::Markup(MarkupKind::Component)),
+            Self::Markup => Some(SyntaxFamily::Markup(MarkupKind::Document)),
+            Self::Css => Some(SyntaxFamily::Markup(MarkupKind::Styles)),
             _ => None,
         }
     }

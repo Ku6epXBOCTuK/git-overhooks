@@ -114,13 +114,13 @@ pub fn plan(root: &Path) -> Result<StagePlan, AppError> {
         let indexed = read_staged_bytes(root, file)?
             .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
             .unwrap_or_default();
-        let rules = match FilePolicy::from_path(file) {
-            FilePolicy::Source(rules) => rules,
+        let family = match FilePolicy::from_path(file) {
+            FilePolicy::Source(family) => family,
             FilePolicy::WholeFile | FilePolicy::Review => continue,
         };
         sources.insert(
             file.clone(),
-            SourceAnalysis::parse(&indexed, &worktree, file, rules),
+            SourceAnalysis::parse(&indexed, &worktree, file, family),
         );
     }
 
