@@ -3,6 +3,8 @@ use std::ops::Range;
 
 use proc_macro2::Span;
 use rustc_lexer::{TokenKind, tokenize};
+use syn::parse::Parser;
+use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::visit::Visit;
 
@@ -117,6 +119,16 @@ impl<'a> Collector<'a> {
         }
     }
 
+    fn add_macro_body(&mut self, span: Range<usize>) {
+        if span.start < span.end {
+            self.regions.push(Region {
+                kind: RegionKind::MacroBody,
+                span,
+                key: None,
+            });
+        }
+    }
+
     fn visit_fn_like(
         &mut self,
         name: &str,
@@ -146,6 +158,18 @@ fn pattern_is_destructuring(pattern: &syn::Pat) -> bool {
 }
 
 impl<'ast> Visit<'ast> for Collector<'_> {
+    fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+        self.add_macro_body(self.range(mac));
+        if let Ok(expressions) =
+            Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated.parse2(mac.tokens.clone())
+        {
+            for expression in &expressions {
+                self.visit_expr(expression);
+            }
+        }
+        syn::visit::visit_macro(self, mac);
+    }
+
     fn visit_attribute(&mut self, attribute: &'ast syn::Attribute) {
         let range = self.range(attribute);
         self.add_unconditional(RegionKind::Attribute, range);

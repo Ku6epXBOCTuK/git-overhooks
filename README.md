@@ -83,8 +83,9 @@ path replacement such as `entity.field1` -> `entity.field2.field1` is staged
 anywhere in code: review logic and control flow, not the field passed to a call.
 Type checks and tests catch a wrong field.
 
-New statements, blocks, conditions, operators, literals, macro bodies and
-deleted statements stay unstaged for review. Files that do not parse and Svelte,
+New statements, blocks, conditions, operators, literals, unparsed macro bodies
+and deleted statements stay unstaged for review. Macro arguments that parse as
+expressions are analyzed like ordinary code. Files that do not parse and Svelte,
 HTML and CSS files fall back to line heuristics. Other files, including README
 and ordinary text files, stay unstaged for review.
 

@@ -15,6 +15,7 @@ pub enum RegionKind {
     CallArguments,
     ArrayElements,
     MemberAccess,
+    MacroBody,
 }
 
 impl RegionKind {
@@ -83,6 +84,13 @@ impl SyntaxModel {
         point..point
     }
 
+    fn macro_spans(&self) -> impl Iterator<Item = &Range<usize>> {
+        self.regions
+            .iter()
+            .filter(|region| region.kind == RegionKind::MacroBody)
+            .map(|region| &region.span)
+    }
+
     fn tokens_in(&self, range: &Range<usize>) -> Vec<usize> {
         self.tokens
             .iter()
@@ -90,21 +98,6 @@ impl SyntaxModel {
             .filter(|(_, token)| intersects(&token.span, range))
             .map(|(index, _)| index)
             .collect()
-    }
-
-    fn line_of(&self, offset: usize) -> usize {
-        self.lines
-            .binary_search_by(|(start, end)| {
-                if offset < *start {
-                    std::cmp::Ordering::Greater
-                } else if offset > *end {
-                    std::cmp::Ordering::Less
-                } else {
-                    std::cmp::Ordering::Equal
-                }
-            })
-            .map(|index| index + 1)
-            .unwrap_or(0)
     }
 
     fn regions_with_key(&self, key: &str) -> impl Iterator<Item = &Region> {
@@ -182,58 +175,23 @@ pub fn classify(
 
     let old_direct = direct_lines(removed, old_start, old, &old_tokens, &old_accepted);
     let new_direct = direct_lines(added, new_start, new, &new_tokens, &new_accepted);
-    let old_decision = resolve_lines(
-        Side {
-            lines: removed,
-            start: old_start,
-            model: old,
-            tokens: &old_tokens,
-            links: &old_links,
-            direct: &old_direct,
-        },
-        Other {
-            tokens: &new_tokens,
-            model: new,
-            start: new_start,
-            len: added.len(),
-            direct: &new_direct,
-        },
-    );
-    let new_decision = resolve_lines(
-        Side {
-            lines: added,
-            start: new_start,
-            model: new,
-            tokens: &new_tokens,
-            links: &new_links,
-            direct: &new_direct,
-        },
-        Other {
-            tokens: &old_tokens,
-            model: old,
-            start: old_start,
-            len: removed.len(),
-            direct: &old_direct,
-        },
+    let macro_dirty = rejected_in_macro(old, &old_tokens, &old_accepted)
+        || rejected_in_macro(new, &new_tokens, &new_accepted);
+    let old_macro = macro_lines(removed, old_start, old);
+    let new_macro = macro_lines(added, new_start, new);
+    let mut old_decision = initial_decisions(&old_direct, &old_macro, macro_dirty);
+    let mut new_decision = initial_decisions(&new_direct, &new_macro, macro_dirty);
+    let old_token_lines = token_lines(removed.len(), old_start, old, &old_tokens);
+    let new_token_lines = token_lines(added.len(), new_start, new, &new_tokens);
+    propagate_lines(
+        &mut old_decision,
+        &mut new_decision,
+        &old_token_lines,
+        &new_token_lines,
+        &old_links,
+        &new_links,
     );
     Some((old_decision, new_decision))
-}
-
-struct Side<'a> {
-    lines: &'a [String],
-    start: usize,
-    model: &'a SyntaxModel,
-    tokens: &'a [usize],
-    links: &'a [Option<usize>],
-    direct: &'a [Option<bool>],
-}
-
-struct Other<'a> {
-    tokens: &'a [usize],
-    model: &'a SyntaxModel,
-    start: usize,
-    len: usize,
-    direct: &'a [Option<bool>],
 }
 
 fn direct_lines(
@@ -268,39 +226,114 @@ fn direct_lines(
         .collect()
 }
 
-fn resolve_lines(side: Side<'_>, other: Other<'_>) -> Vec<bool> {
-    side.lines
+fn rejected_in_macro(
+    model: &SyntaxModel,
+    hunk_tokens: &[usize],
+    accepted: &[Option<bool>],
+) -> bool {
+    hunk_tokens.iter().enumerate().any(|(position, index)| {
+        accepted[position] == Some(false)
+            && model
+                .macro_spans()
+                .any(|span| contains(span, &model.tokens[*index].span))
+    })
+}
+
+fn macro_lines(lines: &[String], start: usize, model: &SyntaxModel) -> Vec<bool> {
+    lines
         .iter()
         .enumerate()
         .map(|(offset, text)| {
             if text.trim().is_empty() {
-                return true;
+                return false;
             }
-            if let Some(decision) = side.direct.get(offset).copied().flatten() {
-                return decision;
-            }
-            let line_span = side.model.context(side.start + offset, 1);
-            for (position, token_index) in side.tokens.iter().enumerate() {
-                if !intersects(&side.model.tokens[*token_index].span, &line_span) {
-                    continue;
-                }
-                let Some(other_position) = side.links[position] else {
-                    continue;
-                };
-                let other_index = other.tokens[other_position];
-                let other_line = other
-                    .model
-                    .line_of(other.model.tokens[other_index].span.start);
-                if let Some(relative) = other_line.checked_sub(other.start)
-                    && relative < other.len
-                    && other.direct.get(relative).copied().flatten() == Some(false)
-                {
-                    return false;
-                }
-            }
-            true
+            let line_span = model.context(start + offset, 1);
+            model.macro_spans().any(|span| intersects(span, &line_span))
         })
         .collect()
+}
+
+fn initial_decisions(
+    direct: &[Option<bool>],
+    macro_lines: &[bool],
+    macro_dirty: bool,
+) -> Vec<bool> {
+    direct
+        .iter()
+        .zip(macro_lines)
+        .map(|(decision, inside_macro)| {
+            if macro_dirty && *inside_macro {
+                false
+            } else {
+                decision.unwrap_or(true)
+            }
+        })
+        .collect()
+}
+
+fn token_lines(
+    line_count: usize,
+    start: usize,
+    model: &SyntaxModel,
+    hunk_tokens: &[usize],
+) -> Vec<Vec<usize>> {
+    let spans: Vec<Range<usize>> = (0..line_count)
+        .map(|offset| model.context(start + offset, 1))
+        .collect();
+    hunk_tokens
+        .iter()
+        .map(|index| {
+            let token = &model.tokens[*index];
+            spans
+                .iter()
+                .enumerate()
+                .filter(|(_, span)| intersects(&token.span, span))
+                .map(|(offset, _)| offset)
+                .collect()
+        })
+        .collect()
+}
+
+fn propagate_lines(
+    old: &mut [bool],
+    new: &mut [bool],
+    old_lines: &[Vec<usize>],
+    new_lines: &[Vec<usize>],
+    old_links: &[Option<usize>],
+    new_links: &[Option<usize>],
+) {
+    loop {
+        let mut changed = false;
+        for (position, link) in old_links.iter().enumerate() {
+            let Some(new_position) = *link else {
+                continue;
+            };
+            if old_lines[position].iter().any(|offset| !old[*offset]) {
+                for &offset in &new_lines[new_position] {
+                    if new[offset] {
+                        new[offset] = false;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        for (position, link) in new_links.iter().enumerate() {
+            let Some(old_position) = *link else {
+                continue;
+            };
+            if new_lines[position].iter().any(|offset| !new[*offset]) {
+                for &offset in &old_lines[old_position] {
+                    if old[offset] {
+                        old[offset] = false;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
 }
 
 fn accepted_token(

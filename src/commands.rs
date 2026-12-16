@@ -266,9 +266,10 @@ EXIT CODE
   - Whitespace and line reflow that keeps the same tokens.
 
   Changes stay unstaged for review when they add statements or blocks,
-  change conditions, operators or literals, edit macro bodies or comments,
-  remove statements, or rename functions and variables outside a member
-  path. Files that do not parse and Svelte, HTML, CSS use the line
+  change conditions, operators or literals, edit unparsed macro bodies or
+  comments, remove statements, or rename functions and variables outside a
+  member path. Macro arguments that parse as expressions are analyzed like
+  ordinary code. Files that do not parse and Svelte, HTML, CSS use the line
   heuristics fallback. Other files, including README and ordinary text files,
   stay unstaged for review.
 

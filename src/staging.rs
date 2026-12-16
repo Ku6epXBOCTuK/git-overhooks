@@ -17,26 +17,105 @@ pub struct Group {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+enum Edit {
+    Remove { line: usize },
+    Replace { line: usize, text: String },
+    Insert { after: usize, text: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Decision {
-    pub removed: Vec<bool>,
-    pub added: Vec<bool>,
-    pairs: Vec<Option<usize>>,
+    edits: Vec<Edit>,
 }
 
 impl Decision {
-    fn new(removed: Vec<bool>, added: Vec<bool>, pairs: Vec<Option<usize>>) -> Self {
-        Self {
-            removed,
-            added,
-            pairs,
+    fn from_lines(
+        group: &Group,
+        removed: &[bool],
+        added: &[bool],
+        old_to_new: &[Option<usize>],
+        new_to_old: &[Option<usize>],
+    ) -> Self {
+        let mut edits = Vec::new();
+        for (index, take) in removed.iter().copied().enumerate() {
+            if !take {
+                continue;
+            }
+            let line = group.old_start + index;
+            match old_to_new.get(index).copied().flatten() {
+                Some(new_index) => {
+                    if added.get(new_index).copied().unwrap_or(false)
+                        && let Some(text) = group.added.get(new_index)
+                    {
+                        edits.push(Edit::Replace {
+                            line,
+                            text: text.clone(),
+                        });
+                    }
+                }
+                None => edits.push(Edit::Remove { line }),
+            }
         }
+        let fallback = if group.removed.is_empty() {
+            group.old_start
+        } else {
+            group.old_start.saturating_sub(1)
+        };
+        for (index, text) in group.added.iter().enumerate() {
+            if !added.get(index).copied().unwrap_or(false)
+                || new_to_old.get(index).copied().flatten().is_some()
+            {
+                continue;
+            }
+            let after = (0..index)
+                .rev()
+                .find_map(|previous| {
+                    new_to_old
+                        .get(previous)
+                        .copied()
+                        .flatten()
+                        .map(|position| group.old_start + position)
+                })
+                .unwrap_or(fallback);
+            edits.push(Edit::Insert {
+                after,
+                text: text.clone(),
+            });
+        }
+        Self { edits }
     }
 
     pub fn any(&self) -> bool {
-        self.removed
+        !self.edits.is_empty()
+    }
+
+    pub fn removes(&self) -> bool {
+        self.edits
             .iter()
-            .chain(self.added.iter())
-            .any(|take| *take)
+            .any(|edit| !matches!(edit, Edit::Insert { .. }))
+    }
+
+    pub fn adds(&self) -> bool {
+        self.edits
+            .iter()
+            .any(|edit| !matches!(edit, Edit::Remove { .. }))
+    }
+
+    fn apply_to(&self, edit: &mut FileEdit) {
+        for operation in &self.edits {
+            match operation {
+                Edit::Remove { line } => {
+                    edit.remove.insert(*line);
+                }
+                Edit::Replace { line, text } => {
+                    edit.remove.insert(*line);
+                    edit.replace.insert(*line, text.clone());
+                }
+                Edit::Insert { after, text } => {
+                    edit.insert.entry(*after).or_default().push(text.clone());
+                }
+            }
+        }
     }
 }
 
@@ -1177,8 +1256,8 @@ fn signature_matches(
 }
 
 fn structured_decision(group: &Group, removed: Vec<bool>, added: Vec<bool>) -> Decision {
-    let (pairs, _) = align_lines(&group.removed, &group.added);
-    Decision::new(removed, added, pairs)
+    let (old_to_new, new_to_old) = align_lines(&group.removed, &group.added);
+    Decision::from_lines(group, &removed, &added, &old_to_new, &new_to_old)
 }
 
 pub fn decide(group: &Group, source: &SourcePair) -> Decision {
@@ -1291,7 +1370,7 @@ fn decide_heuristics(group: &Group, source: &SourcePair) -> Decision {
     let whole_replacement = !group.added.is_empty()
         && group.removed.len() != group.added.len()
         && added.iter().all(|take| *take);
-    let removed = group
+    let removed: Vec<bool> = group
         .removed
         .iter()
         .enumerate()
@@ -1303,7 +1382,7 @@ fn decide_heuristics(group: &Group, source: &SourcePair) -> Decision {
         })
         .collect();
 
-    Decision::new(removed, added, old_to_new)
+    Decision::from_lines(group, &removed, &added, &old_to_new, &new_to_old)
 }
 
 #[derive(Default)]
@@ -1361,43 +1440,7 @@ pub fn apply(root: &Path, accepted: &[(Group, Decision)]) -> Result<(), AppError
     let mut files: BTreeMap<&str, FileEdit> = BTreeMap::new();
     for (group, decision) in accepted {
         let edit = files.entry(&group.file).or_default();
-        let old_to_new = &decision.pairs;
-        let mut new_to_old = vec![None; group.added.len()];
-        for (index, paired) in old_to_new.iter().enumerate() {
-            if let Some(new_index) = *paired
-                && let Some(slot) = new_to_old.get_mut(new_index)
-            {
-                *slot = Some(index);
-            }
-        }
-        for (index, paired) in old_to_new.iter().enumerate() {
-            let at = group.old_start + index;
-            if decision.removed.get(index).copied().unwrap_or(false) {
-                edit.remove.insert(at);
-                if let Some(new_index) = *paired
-                    && decision.added.get(new_index).copied().unwrap_or(false)
-                {
-                    edit.replace.insert(at, group.added[new_index].clone());
-                }
-            }
-        }
-        let fallback = if group.removed.is_empty() {
-            group.old_start
-        } else {
-            group.old_start.saturating_sub(1)
-        };
-        for (index, text) in group.added.iter().enumerate() {
-            if !decision.added.get(index).copied().unwrap_or(false) || new_to_old[index].is_some() {
-                continue;
-            }
-            let anchor = (0..index)
-                .rev()
-                .find_map(|previous| {
-                    new_to_old[previous].map(|position| group.old_start + position)
-                })
-                .unwrap_or(fallback);
-            edit.insert.entry(anchor).or_default().push(text.clone());
-        }
+        decision.apply_to(edit);
     }
 
     for (file, edit) in files {
@@ -1491,11 +1534,19 @@ mod tests {
             .collect()
     }
 
-    fn verdict(old: &str, new: &str) -> Decision {
+    fn stage_text(source: &str, decision: &Decision) -> String {
+        let mut edit = FileEdit::default();
+        decision.apply_to(&mut edit);
+        String::from_utf8(build_content(source.as_bytes(), &edit)).unwrap()
+    }
+
+    fn verdict_text(old: &str, new: &str) -> String {
         let old_source = format!("{old}\n");
         let new_source = format!("{new}\n");
         let pair = SourcePair::parse(&old_source, &new_source, "a.rs", Language::Rust);
-        decide(&group(&replacement(old, new)), &pair)
+        let parsed_group = group(&replacement(old, new));
+        let decision = decide(&parsed_group, &pair);
+        stage_text(&old_source, &decision)
     }
 
     fn planned(root: &Path, worktree: &str) -> Vec<(Group, Decision)> {
@@ -1670,59 +1721,61 @@ mod tests {
 
     #[test]
     fn replacement_is_not_a_deletion() {
-        let decision = verdict("if a > b {", "if a < b {");
-        assert_eq!(decision.removed, [false]);
-        assert_eq!(decision.added, [false]);
+        assert_eq!(verdict_text("if a > b {", "if a < b {"), "if a > b {\n");
     }
 
     #[test]
     fn pure_deletion_is_staged() {
         let diff = "diff --git a/a.rs b/a.rs\nindex 1111111..2222222 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +0,0 @@\n-if a > b {\n";
-        let pair = SourcePair::parse("if a > b {\n", "", "a.rs", Language::Rust);
-        let decision = decide(&group(diff), &pair);
-        assert_eq!(decision.removed, [true]);
-        assert_eq!(decision.added, Vec::<bool>::new());
+        let old = "if a > b {\n";
+        let pair = SourcePair::parse(old, "", "a.rs", Language::Rust);
+        let parsed_group = group(diff);
+        let decision = decide(&parsed_group, &pair);
+        assert_eq!(stage_text(old, &decision), "");
     }
 
     #[test]
     fn argument_replacement_is_staged() {
-        let decision = verdict("foo(a, b);", "foo(a, c);");
-        assert_eq!(decision.removed, [true]);
-        assert_eq!(decision.added, [true]);
-        let decision = verdict("&entry(", "&record(");
-        assert_eq!(decision.removed, [true]);
-        assert_eq!(decision.added, [true]);
+        assert_eq!(verdict_text("foo(a, b);", "foo(a, c);"), "foo(a, c);\n");
+        assert_eq!(verdict_text("&entry(", "&record("), "&record(\n");
     }
 
     #[test]
     fn field_replacement_is_staged() {
-        let decision = verdict("let x = entity.field1;", "let x = entity.field2.field1;");
-        assert_eq!(decision.removed, [true]);
-        assert_eq!(decision.added, [true]);
+        assert_eq!(
+            verdict_text("let x = entity.field1;", "let x = entity.field2.field1;"),
+            "let x = entity.field2.field1;\n"
+        );
     }
 
     #[test]
     fn blank_addition_is_staged() {
-        let diff = "diff --git a/a.rs b/a.rs\nindex 1111111..2222222 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -0,0 +2 @@\n+\n";
-        let source = "fn a() {}\n\nfn b() {}\n";
-        let pair = SourcePair::parse("", source, "a.rs", Language::Rust);
-        assert_eq!(decide(&group(diff), &pair).added, [true]);
+        let old = "fn a() {}\nfn b() {}\n";
+        let new = "fn a() {}\n\nfn b() {}\n";
+        let diff = "diff --git a/a.rs b/a.rs\nindex 1111111..2222222 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -1,0 +2 @@\n+\n";
+        let pair = SourcePair::parse(old, new, "a.rs", Language::Rust);
+        let parsed_group = group(diff);
+        let decision = decide(&parsed_group, &pair);
+        assert_eq!(stage_text(old, &decision), new);
     }
 
     #[test]
     fn blank_replacement_in_mixed_group_is_staged() {
         let diff = "diff --git a/a.rs b/a.rs\nindex 1111111..2222222 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -1,2 +1,2 @@\n-\n-if a > b {\n+if a < b {\n";
-        let pair = SourcePair::parse("\nif a > b {\n", "if a < b {\n", "a.rs", Language::Rust);
-        let decision = decide(&group(diff), &pair);
-        assert_eq!(decision.removed, [true, false]);
-        assert_eq!(decision.added, [false]);
+        let old = "\nif a > b {\n";
+        let pair = SourcePair::parse(old, "if a < b {\n", "a.rs", Language::Rust);
+        let parsed_group = group(diff);
+        let decision = decide(&parsed_group, &pair);
+        assert_eq!(stage_text(old, &decision), "if a > b {\n");
     }
 
     #[test]
     fn pure_addition_is_skipped() {
         let diff = "diff --git a/a.rs b/a.rs\nindex 1111111..2222222 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -0,0 +1 @@\n+let x = 1;\n";
         let pair = SourcePair::parse("", "let x = 1;\n", "a.rs", Language::Rust);
-        assert_eq!(decide(&group(diff), &pair).added, [false]);
+        let parsed_group = group(diff);
+        let decision = decide(&parsed_group, &pair);
+        assert_eq!(stage_text("", &decision), "");
     }
 
     #[test]
@@ -1730,7 +1783,9 @@ mod tests {
         let diff = "diff --git a/a.rs b/a.rs\nindex 1111111..2222222 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -0,0 +2 @@\n+    new::{ b ( c ) },\n";
         let source = "use crate::{\n    new::{ b ( c ) },\n    keep,\n};\n";
         let pair = SourcePair::parse("", source, "a.rs", Language::Rust);
-        assert_eq!(decide(&group(diff), &pair).added, [true]);
+        let parsed_group = group(diff);
+        let decision = decide(&parsed_group, &pair);
+        assert_eq!(stage_text("", &decision), "    new::{ b ( c ) },\n");
     }
 
     #[test]
@@ -1942,6 +1997,49 @@ mod tests {
     }
 
     #[test]
+    fn expanded_call_inside_assert_macro_is_staged() {
+        let root = repo("macro-expanded-call");
+        let base = "async fn run() {\n    assert!(\n        search_request_log(&db, &RequestLogFilter::default(), limit, offset)\n            .await\n            .is_err()\n    );\n    let tail = 1;\n}\n";
+        std::fs::write(root.join("a.rs"), base).unwrap();
+        git(&root, &["add", "a.rs"]);
+        git(&root, &["commit", "-qm", "base"]);
+        let worktree = "async fn run() {\n    assert!(\n        search_request_log(\n            &db,\n            &crate::test_support::admin_grant(),\n            &RequestLogFilter::default(),\n            limit,\n            offset\n        )\n        .await\n        .is_err()\n    );\n    let tail = 2;\n}\n";
+        std::fs::write(root.join("a.rs"), worktree).unwrap();
+        let expected = "async fn run() {\n    assert!(\n        search_request_log(\n            &db,\n            &crate::test_support::admin_grant(),\n            &RequestLogFilter::default(),\n            limit,\n            offset\n        )\n        .await\n        .is_err()\n    );\n    let tail = 1;\n}\n";
+
+        assert_eq!(stage_all(&root, worktree), expected);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn logic_change_inside_assert_macro_is_not_staged() {
+        let root = repo("macro-logic-change");
+        let base = "async fn run() {\n    assert!(\n        !check(&db)\n            .await\n    );\n    let tail = 1;\n}\n";
+        std::fs::write(root.join("a.rs"), base).unwrap();
+        git(&root, &["add", "a.rs"]);
+        git(&root, &["commit", "-qm", "base"]);
+        let worktree = "async fn run() {\n    assert!(\n        check(&db)\n            .await\n    );\n    let tail = 2;\n}\n";
+        std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+        assert_eq!(stage_all(&root, worktree), base);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn multiline_macro_body_change_is_not_staged() {
+        let root = repo("multiline-macro");
+        let base = "fn run() {\n    log!(\n        first,\n    );\n    let tail = 1;\n}\n";
+        std::fs::write(root.join("a.rs"), base).unwrap();
+        git(&root, &["add", "a.rs"]);
+        git(&root, &["commit", "-qm", "base"]);
+        let worktree = "fn run() {\n    log!(\n        first,\n        second,\n    );\n    let tail = 2;\n}\n";
+        std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+        assert_eq!(stage_all(&root, worktree), base);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn reindented_call_chain_with_added_argument_is_staged() {
         let root = repo("reindented-call-chain");
         let base = "async fn run() {\n    let outcome = restore_snapshot_offline(&source, &db_path, &dir.join(\"backups\"), at(4))\n            .await\n            .unwrap();\n    let tail = 1;\n}\n";
@@ -2024,9 +2122,9 @@ mod tests {
         let old = "fn build() {\n    let mut query = QueryBuilder::<Sqlite>::new(\n        \"SELECT created_at FROM activity\",\n    );\n}\n";
         let new = "fn build() {\n    let mut query = QueryBuilder::<Sqlite>::new(activity_columns());\n}\n";
         let pair = SourcePair::parse(old, new, "a.rs", Language::Rust);
-        let decision = decide(&group(diff), &pair);
-        assert_eq!(decision.removed, [true, true, true]);
-        assert_eq!(decision.added, [true]);
+        let parsed_group = group(diff);
+        let decision = decide(&parsed_group, &pair);
+        assert_eq!(stage_text(old, &decision), new);
     }
 
     #[test]
@@ -2329,7 +2427,8 @@ mod tests {
             removed: vec!["old".to_string()],
             added: Vec::new(),
         };
-        let decision = Decision::new(vec![true], Vec::new(), vec![None]);
+        let decision = Decision::from_lines(&group, &[true], &[], &[None], &[]);
+        assert!(decision.any());
         let error = apply(&root, &[(group, decision)]).unwrap_err();
         assert!(
             error.to_string().contains("git ls-files --stage"),

@@ -119,13 +119,13 @@ pub fn command_auto(args: &AutoArgs) -> Result<(), AppError> {
         let mut skipped = 0usize;
         for group in &groups {
             let decision = staging::decide(group, &sources[&group.file]);
-            if decision.removed.iter().any(|take| *take) {
+            if decision.removes() {
                 info!(
                     "Stage removals in {} at line {}",
                     group.file, group.old_start
                 );
             }
-            if decision.added.iter().any(|take| *take) {
+            if decision.adds() {
                 info!(
                     "Stage additions in {} at line {}",
                     group.file, group.new_start
