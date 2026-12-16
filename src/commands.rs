@@ -256,22 +256,22 @@ EXIT CODE
     the code. Review algorithms and control flow, not the field passed to a
     call; wrong fields are caught by type checks and tests.
   - A struct, enum, interface, type alias, field, enum variant, array
-    element, import, attribute or destructuring binding. New declarations
-    of these kinds are staged. Import forms are use, mod, extern crate,
-    import, export from and require.
+    element, import or attribute. New declarations of these kinds are staged.
+  - A change inside an existing destructuring binding.
   - A function signature of a function already in the index. A signature
     covers attributes, modifiers, name, generics, parameters, where clause
     and return type; its body is not a declaration. A new function stays
     unstaged for review.
   - Whitespace and line reflow that keeps the same tokens.
 
-  Changes stay unstaged for review when they add statements or blocks,
-  change conditions, operators or literals, edit unparsed macro bodies or
-  comments, remove statements, or rename functions and variables outside a
-  member path. Macro arguments that parse as expressions are analyzed like
-  ordinary code. Files that do not parse and Svelte, HTML, CSS use the line
-  heuristics fallback. Other files, including README and ordinary text files,
-  stay unstaged for review.
+  Changes stay unstaged for review when they add statements, blocks,
+  conditions, operators or literals, add a new destructuring statement or
+  change its initializer, edit unparsed macro bodies or comments, remove
+  statements, or rename functions and variables outside a member path.
+  Macro arguments that parse as expressions are analyzed like ordinary code.
+  Files that do not parse and Svelte, HTML, CSS use the line heuristics
+  fallback. Other files, including README and ordinary text files, stay
+  unstaged for review.
 
 SCOPE
   The diff between the index and the working tree is used. Changes already

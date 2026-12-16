@@ -124,7 +124,9 @@ impl<'a> Visit<'a> for Collector<'a> {
     fn visit_variable_declarator(&mut self, it: &VariableDeclarator<'a>) {
         match &it.id {
             BindingPattern::ObjectPattern(_) | BindingPattern::ArrayPattern(_) => {
-                self.add_unconditional(RegionKind::Destructuring, it.span.start, it.span.end);
+                let span = it.id.span();
+                let key = self.next_key(format!("destructuring:{}", self.scope_path()));
+                self.add_keyed(RegionKind::Destructuring, span.start, span.end, key);
                 walk::walk_variable_declarator(self, it);
             }
             _ => {

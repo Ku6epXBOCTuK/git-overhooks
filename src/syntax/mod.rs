@@ -22,11 +22,7 @@ impl RegionKind {
     fn is_unconditional(self) -> bool {
         matches!(
             self,
-            Self::Declaration
-                | Self::Import
-                | Self::Attribute
-                | Self::Destructuring
-                | Self::MemberAccess
+            Self::Declaration | Self::Import | Self::Attribute | Self::MemberAccess
         )
     }
 }

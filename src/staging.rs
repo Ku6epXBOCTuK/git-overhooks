@@ -1947,6 +1947,117 @@ mod tests {
     }
 
     #[test]
+    fn new_let_else_access_check_stays_unstaged_while_signature_change_is_staged() {
+        let root = repo("new-let-else");
+        let base = "async fn delete_attachment(mut sql: impl Sql, id: &AttachmentId) -> Result<Attachment> {\n    let mut conn = sql.conn().await?;\n    let row = row_by_id(&mut *conn, id).await?;\n    Ok(row)\n}\n";
+        std::fs::write(root.join("a.rs"), base).unwrap();
+        git(&root, &["add", "a.rs"]);
+        git(&root, &["commit", "-qm", "base"]);
+        let worktree = "async fn delete_attachment(\n    mut sql: impl Sql,\n    caller: &crate::Caller,\n    id: &AttachmentId,\n) -> Result<Attachment> {\n    let mut conn = sql.conn().await?;\n    let Some(project) = crate::access::resolve::project_of_attachment(&mut conn, id).await? else {\n        return Err(DomainError::AttachmentNotFound(id.to_string()).into());\n    };\n    let _write = caller.write(&project)?;\n    let row = row_by_id(&mut *conn, id).await?;\n    Ok(row)\n}\n";
+        std::fs::write(root.join("a.rs"), worktree).unwrap();
+        let expected = "async fn delete_attachment(\n    mut sql: impl Sql,\n    caller: &crate::Caller,\n    id: &AttachmentId,\n) -> Result<Attachment> {\n    let mut conn = sql.conn().await?;\n    let row = row_by_id(&mut *conn, id).await?;\n    Ok(row)\n}\n";
+
+        assert_eq!(stage_all(&root, worktree), expected);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn private_function_signature_does_not_cover_preceding_code() {
+        let root = repo("private-signature-span");
+        let base = "async fn first() {\n    let tail = 1;\n}\n\nasync fn second() {\n    let tail = 1;\n}\n";
+        std::fs::write(root.join("a.rs"), base).unwrap();
+        git(&root, &["add", "a.rs"]);
+        git(&root, &["commit", "-qm", "base"]);
+        let worktree = "async fn first() {\n    let Some(project) = resolve().await else {\n        return Err(Error::NotFound);\n    };\n    let _write = caller.write(&project)?;\n    let tail = 1;\n}\n\nasync fn second() {\n    let tail = 1;\n}\n";
+        std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+        assert_eq!(stage_all(&root, worktree), base);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn private_function_signature_change_is_staged_without_body_logic() {
+        let root = repo("private-signature-change");
+        let base = "async fn first() {\n    let tail = 1;\n}\n\nasync fn second(mut sql: impl Sql) -> Result<()> {\n    let mut conn = sql.conn().await?;\n    let tail = 1;\n    Ok(())\n}\n";
+        std::fs::write(root.join("a.rs"), base).unwrap();
+        git(&root, &["add", "a.rs"]);
+        git(&root, &["commit", "-qm", "base"]);
+        let worktree = "async fn first() {\n    let tail = 2;\n}\n\nasync fn second(\n    mut sql: impl Sql,\n    caller: &crate::Caller,\n) -> Result<()> {\n    let mut conn = sql.conn().await?;\n    let Some(project) = resolve().await else {\n        return Err(Error::NotFound);\n    };\n    let tail = 1;\n    Ok(())\n}\n";
+        std::fs::write(root.join("a.rs"), worktree).unwrap();
+        let expected = "async fn first() {\n    let tail = 1;\n}\n\nasync fn second(\n    mut sql: impl Sql,\n    caller: &crate::Caller,\n) -> Result<()> {\n    let mut conn = sql.conn().await?;\n    let tail = 1;\n    Ok(())\n}\n";
+
+        assert_eq!(stage_all(&root, worktree), expected);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn existing_rust_destructuring_binding_change_is_staged() {
+        let root = repo("rust-destructuring-binding");
+        let base = "fn run() {\n    let (first, second) = pair();\n    let tail = 1;\n}\n";
+        std::fs::write(root.join("a.rs"), base).unwrap();
+        git(&root, &["add", "a.rs"]);
+        git(&root, &["commit", "-qm", "base"]);
+        let worktree =
+            "fn run() {\n    let (first, second, third) = pair();\n    let tail = 1;\n}\n";
+        std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+        assert_eq!(stage_all(&root, worktree), worktree);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn new_multiline_rust_destructuring_statement_is_not_partially_staged() {
+        let root = repo("new-rust-destructuring");
+        let base = "fn run() {\n    let tail = 1;\n}\n";
+        std::fs::write(root.join("a.rs"), base).unwrap();
+        git(&root, &["add", "a.rs"]);
+        git(&root, &["commit", "-qm", "base"]);
+        let worktree = "fn run() {\n    let Some(project) = resolve().await else {\n        return Err(Error::NotFound);\n    };\n    let tail = 1;\n}\n";
+        std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+        assert_eq!(stage_all(&root, worktree), base);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ts_destructuring_logic_change_is_not_staged_and_binding_change_is_staged() {
+        let root = repo("ts-destructuring");
+        let base = "export function run() {\n\tconst { client } = props;\n\treturn client;\n}\n";
+        std::fs::write(root.join("a.ts"), base).unwrap();
+        git(&root, &["add", "a.ts"]);
+        git(&root, &["commit", "-qm", "base"]);
+        let stage = |worktree: &str| {
+            let pair = SourcePair::parse(base, worktree, "a.ts", Language::Script);
+            let diff = git_bytes(&root, &["diff", "--unified=0", "--no-color"]).unwrap();
+            let accepted = groups(&diff)
+                .unwrap()
+                .into_iter()
+                .map(|group| {
+                    let decision = decide(&group, &pair);
+                    (group, decision)
+                })
+                .filter(|(_, decision)| decision.any())
+                .collect::<Vec<_>>();
+            apply(&root, &accepted).unwrap();
+            staged(&root, "a.ts")
+        };
+        let new_declaration = "export function run() {\n\tconst { client } = props;\n\tconst { actor } = build();\n\treturn client;\n}\n";
+        std::fs::write(root.join("a.ts"), new_declaration).unwrap();
+        assert_eq!(stage(new_declaration), base);
+
+        let new_initializer =
+            "export function run() {\n\tconst { client } = other();\n\treturn client;\n}\n";
+        std::fs::write(root.join("a.ts"), new_initializer).unwrap();
+        assert_eq!(stage(new_initializer), base);
+
+        let new_binding =
+            "export function run() {\n\tconst { client, actor } = props;\n\treturn client;\n}\n";
+        std::fs::write(root.join("a.ts"), new_binding).unwrap();
+        assert_eq!(stage(new_binding), new_binding);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn type_and_parameter_additions_are_staged() {
         let root = repo("type-parameter");
         let base =

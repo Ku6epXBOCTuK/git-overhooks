@@ -138,8 +138,9 @@ impl<'a> Collector<'a> {
     ) {
         let sig_start = self.range(sig).start;
         let start = vis
-            .map(|vis| self.range(vis).start)
-            .filter(|start| *start < sig_start)
+            .map(|vis| self.range(vis))
+            .filter(|range| range.start < range.end && range.start < sig_start)
+            .map(|range| range.start)
             .unwrap_or(sig_start);
         let key = self.next_key(format!("sig:{}:{}", self.scope_path(), name));
         self.add_keyed(RegionKind::Signature, start..block_start, key);
@@ -271,8 +272,9 @@ impl<'ast> Visit<'ast> for Collector<'_> {
 
     fn visit_local(&mut self, local: &'ast syn::Local) {
         if pattern_is_destructuring(&local.pat) {
-            let range = self.range(local);
-            self.add_unconditional(RegionKind::Destructuring, range);
+            let range = self.range(&local.pat);
+            let key = self.next_key(format!("destructuring:{}", self.scope_path()));
+            self.add_keyed(RegionKind::Destructuring, range, key);
         }
         let owner = self.text(&self.range(&local.pat));
         self.owners.push(owner);
