@@ -1,25 +1,32 @@
 use std::path::Path;
 
-use crate::{check, error::AppError, file_set};
+use crate::{check, error::AppError, file_set, syntax::Language};
 
 pub mod js;
 pub mod rs;
 
-const JS_EXTENSIONS: &[&str] = &["js", "jsx", "ts", "tsx", "mts", "cts", "mjs", "cjs"];
-
-/// NOTE: dispatch by file extension; files of other languages produce no
-/// findings until a scanner for them is added.
-pub fn check(source: &str, file: &str) -> Vec<Finding> {
-    let ext = Path::new(file)
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .map(str::to_ascii_lowercase);
-
-    match ext.as_deref() {
-        Some(ext) if JS_EXTENSIONS.contains(&ext) => js::check(source, file),
-        Some("rs") => rs::check(source, file),
+/// NOTE: dispatch by language; languages without a scanner produce no
+/// findings until one is added.
+pub fn check(language: Language, source: &str, file: &str) -> Vec<Finding> {
+    match language {
+        Language::JsTs => js::check(source, file),
+        Language::Rust => rs::check(source, file),
         _ => Vec::new(),
     }
+}
+
+pub fn js_ts_extensions() -> Vec<&'static str> {
+    extensions_of(Language::JsTs)
+}
+
+pub fn rust_extensions() -> Vec<&'static str> {
+    extensions_of(Language::Rust)
+}
+
+fn extensions_of(language: Language) -> Vec<&'static str> {
+    Language::extensions()
+        .filter_map(|(candidate, extension)| (candidate == language).then_some(extension))
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,10 +97,10 @@ pub fn scan(root: &Path, selection: &file_set::Selection) -> Result<ScanResult, 
         &selection.ignores,
         selection.staged,
         false,
-        |file, _syntax, source| {
+        |file, language, source| {
             // NOTE: the check never rewrites anything, non-ascii is reported
             // and left for the author to fix.
-            (None, check(source, file))
+            (None, check(language, source, file))
         },
     )?;
 
@@ -253,6 +260,25 @@ mod tests {
             .collect();
         names.sort_unstable();
         assert_eq!(names, vec!["a.test.ts", "b.rs"]);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn every_js_ts_extension_is_checked() {
+        let root = repo("goh-ascii-extensions");
+
+        set_app_dir("goh-ascii-extensions-app");
+
+        for extension in js_ts_extensions() {
+            let file = format!("a.test.{extension}");
+            fs::write(root.join(&file), "it(\"тест\");\n").unwrap();
+            let selected = selection(&root, &[file.as_str()]);
+            let (findings, _, _) = scan(&root, &selected).unwrap();
+            assert_eq!(findings.len(), 1, "{file}");
+            assert_eq!(findings[0].kind, Kind::Title, "{file}");
+            assert_eq!(findings[0].file, file, "{file}");
+        }
 
         let _ = fs::remove_dir_all(&root);
     }

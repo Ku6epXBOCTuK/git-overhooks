@@ -273,7 +273,7 @@ mod tests {
     }
 
     fn rust_outcome(source: &str) -> Outcome {
-        let syntax = parser::syntax_for(std::path::Path::new("a.rs")).unwrap();
+        let syntax = parser::syntax_for(crate::syntax::Language::Rust);
         let block =
             parser::parse_with_doc(source, &syntax, false, &Directives::default()).remove(0);
         assert_eq!(block.kind, CommentKind::RustDoc);

@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use crate::syntax::Language;
+use crate::syntax::{Language, SourceRules};
 
 const WHOLE_FILE_NAMES: &[&str] = &[
     "Cargo.toml",
@@ -43,8 +43,7 @@ const WHOLE_FILE_NAMES: &[&str] = &[
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FilePolicy {
-    Syntax(Language),
-    Heuristics,
+    Source(SourceRules),
     WholeFile,
     Review,
 }
@@ -59,18 +58,12 @@ impl FilePolicy {
         if is_whole_file(name) {
             return Self::WholeFile;
         }
-        if let Some(language) = Language::from_path(path) {
-            return Self::Syntax(language);
+        if let Some(language) = Language::from_path(path)
+            && let Some(rules) = language.source_rules()
+        {
+            return Self::Source(rules);
         }
-        let extension = path
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        match extension.as_str() {
-            "svelte" | "html" | "htm" | "css" => Self::Heuristics,
-            _ => Self::Review,
-        }
+        Self::Review
     }
 }
 

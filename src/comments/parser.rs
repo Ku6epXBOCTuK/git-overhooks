@@ -1,4 +1,4 @@
-use std::path::Path;
+use crate::syntax::Language;
 
 use super::config::Directives;
 use super::doc::{self, DocPolicy, Marker};
@@ -21,45 +21,78 @@ const BLOCK_CLOSE: &str = "*/";
 const HTML_OPEN: &str = "<!--";
 const HTML_CLOSE: &str = "-->";
 
-fn string_style(ext: &str) -> StringStyle {
-    match ext {
-        "rs" => StringStyle::Raw,
-        "js" | "jsx" | "ts" | "tsx" | "mts" | "cts" | "mjs" | "cjs" | "go" => StringStyle::Backtick,
-        "py" | "toml" => StringStyle::Triple,
-        "sh" | "bash" | "zsh" | "php" | "rb" => StringStyle::Heredoc,
-        "yaml" | "yml" => StringStyle::YamlBlock,
-        "lua" => StringStyle::LuaLong,
-        _ => StringStyle::default(),
-    }
-}
-
-pub fn syntax_for(path: &Path) -> Option<Syntax> {
-    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-
-    let (line, block, html, doc): (&[&str], bool, bool, DocPolicy) = match ext.as_str() {
-        "ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs" => {
-            (SLASH, true, false, DocPolicy::jsdoc(false))
+pub fn syntax_for(language: Language) -> Syntax {
+    let (line, block, html, doc, strings): (
+        &'static [&'static str],
+        bool,
+        bool,
+        DocPolicy,
+        StringStyle,
+    ) = match language {
+        Language::Rust => (
+            SLASH,
+            true,
+            false,
+            DocPolicy::rustdoc(false),
+            StringStyle::Raw,
+        ),
+        Language::JsTs => (
+            SLASH,
+            true,
+            false,
+            DocPolicy::jsdoc(false),
+            StringStyle::Backtick,
+        ),
+        Language::ComponentScript => (
+            SLASH,
+            true,
+            true,
+            DocPolicy::jsdoc(false),
+            StringStyle::Backtick,
+        ),
+        Language::Markup => (SLASH, true, true, DocPolicy::none(), StringStyle::Plain),
+        Language::Css | Language::CFamily => {
+            (SLASH, true, false, DocPolicy::none(), StringStyle::Plain)
         }
-        "rs" => (SLASH, true, false, DocPolicy::rustdoc(false)),
-        "css" | "scss" | "sass" | "less" | "go" | "c" | "h" | "cc" | "cpp" | "hpp" | "java"
-        | "kt" | "kts" | "cs" | "swift" | "scala" | "php" | "m" | "mm" | "dart" | "zig"
-        | "groovy" | "gradle" => (SLASH, true, false, DocPolicy::none()),
-        "svelte" | "vue" | "astro" => (SLASH, true, true, DocPolicy::jsdoc(false)),
-        "html" | "htm" | "xml" | "svg" => (SLASH, true, true, DocPolicy::none()),
-        "py" | "rb" | "sh" | "bash" | "zsh" | "fish" | "ps1" | "toml" | "yaml" | "yml" | "pl"
-        | "pm" | "r" | "jl" | "ex" | "exs" | "nim" | "make" | "mk" | "tf" | "hcl" | "cfg"
-        | "ini" => (HASH, false, false, DocPolicy::none()),
-        "sql" | "lua" | "hs" | "adb" => (DASH, false, false, DocPolicy::none()),
-        _ => return None,
+        Language::Go => (SLASH, true, false, DocPolicy::none(), StringStyle::Backtick),
+        Language::Php => (SLASH, true, false, DocPolicy::none(), StringStyle::Heredoc),
+        Language::Python | Language::Toml => {
+            (HASH, false, false, DocPolicy::none(), StringStyle::Triple)
+        }
+        Language::Shell | Language::Ruby => {
+            (HASH, false, false, DocPolicy::none(), StringStyle::Heredoc)
+        }
+        Language::Yaml => (
+            HASH,
+            false,
+            false,
+            DocPolicy::none(),
+            StringStyle::YamlBlock,
+        ),
+        Language::HashPlain => (HASH, false, false, DocPolicy::none(), StringStyle::Plain),
+        Language::Lua => (DASH, false, false, DocPolicy::none(), StringStyle::LuaLong),
+        Language::DashPlain => (DASH, false, false, DocPolicy::none(), StringStyle::Plain),
     };
 
-    Some(Syntax {
+    Syntax {
         line,
         block,
         html,
         doc,
-        strings: string_style(&ext),
-    })
+        strings,
+    }
+}
+
+pub fn extension_groups() -> Vec<(&'static str, Vec<&'static str>)> {
+    let mut groups: Vec<(&'static str, Vec<&'static str>)> = Vec::new();
+    for (language, extension) in Language::extensions() {
+        let marker = syntax_for(language).line[0];
+        match groups.iter_mut().find(|(existing, _)| *existing == marker) {
+            Some((_, extensions)) => extensions.push(extension),
+            None => groups.push((marker, vec![extension])),
+        }
+    }
+    groups
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -543,7 +576,7 @@ mod tests {
     }
 
     fn rust() -> Syntax {
-        syntax_for(Path::new("a.rs")).unwrap()
+        syntax_for(Language::Rust)
     }
 
     #[test]
@@ -631,13 +664,46 @@ mod tests {
     }
 
     #[test]
-    fn known_extensions() {
-        assert!(syntax_for(Path::new("a.rs")).is_some());
-        assert!(syntax_for(Path::new("a.ts")).is_some());
-        assert!(syntax_for(Path::new("a.css")).is_some());
-        assert!(syntax_for(Path::new("a.svelte")).is_some());
-        assert!(syntax_for(Path::new("a.md")).is_none());
-        assert!(syntax_for(Path::new("a.bin")).is_none());
+    fn every_extension_parses_its_comment_marker() {
+        for (language, extension) in Language::extensions() {
+            let syntax = syntax_for(language);
+            let source = format!("{} NOTE: x\n", syntax.line[0]);
+            let blocks = parse(&source, &syntax);
+            assert_eq!(blocks.len(), 1, "{extension}");
+            assert_eq!(blocks[0].contents, vec![" NOTE: x"], "{extension}");
+        }
+    }
+
+    #[test]
+    fn component_script_uses_backtick_strings() {
+        for (language, extension) in Language::extensions() {
+            if language != Language::ComponentScript {
+                continue;
+            }
+            let syntax = syntax_for(language);
+            let source = "const s = `\n// NOTE: inside\n`;\n// NOTE: outside\n";
+            let blocks = parse(source, &syntax);
+            assert_eq!(blocks.len(), 1, "{extension}");
+            assert_eq!(blocks[0].contents, vec![" NOTE: outside"], "{extension}");
+        }
+    }
+
+    #[test]
+    fn every_js_ts_extension_uses_js_ts_comments_and_strings() {
+        for (language, extension) in Language::extensions() {
+            if language != Language::JsTs {
+                continue;
+            }
+            let syntax = syntax_for(language);
+            let source = "const s = `\n// NOTE: inside\n`;\n// NOTE: outside\n";
+            let blocks = parse(source, &syntax);
+            assert_eq!(blocks.len(), 1, "{extension}");
+            assert_eq!(blocks[0].contents, vec![" NOTE: outside"], "{extension}");
+            assert!(
+                parse("/** @param x */\nlet a = 1;\n", &syntax).is_empty(),
+                "{extension}"
+            );
+        }
     }
 
     #[test]

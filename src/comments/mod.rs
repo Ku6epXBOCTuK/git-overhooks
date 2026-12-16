@@ -165,7 +165,10 @@ fn run_with(
         &selection.ignores,
         selection.staged,
         write,
-        |file, syntax, source| process_source(source, file, syntax, config, remove),
+        |file, language, source| {
+            let syntax = parser::syntax_for(language);
+            process_source(source, file, &syntax, config, remove)
+        },
     )?;
 
     Ok(Report {
@@ -296,7 +299,7 @@ mod tests {
     }
 
     fn rust_syntax() -> Syntax {
-        parser::syntax_for(Path::new("a.rs")).unwrap()
+        parser::syntax_for(crate::syntax::Language::Rust)
     }
 
     fn selection(root: &Path, file: &str, staged: bool) -> file_set::Selection {

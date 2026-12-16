@@ -1,4 +1,4 @@
-use crate::syntax::{self, CellKind, FileSyntax, LineRules, SourceAnalysis, SyntaxLine};
+use crate::syntax::{self, CellKind, FileSyntax, SourceAnalysis, SourceRules, SyntaxLine};
 
 use super::diff::Group;
 
@@ -359,7 +359,7 @@ pub(super) fn decide(group: &Group, analysis: &SourceAnalysis) -> Decision {
             structured_decision(group, removed, added)
         }
         SourceAnalysis::Lines { rules, old, new } => match rules {
-            LineRules::Rust | LineRules::Script | LineRules::Markup => {
+            SourceRules::Rust | SourceRules::JsTs | SourceRules::Markup => {
                 decide_heuristics(group, old, new)
             }
         },

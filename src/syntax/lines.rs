@@ -1,7 +1,7 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LineRules {
+pub(crate) enum SourceRules {
     Rust,
-    Script,
+    JsTs,
     Markup,
 }
 
@@ -154,8 +154,8 @@ fn rust_char_literal_len(chars: &[char], at: usize) -> Option<usize> {
     (chars.get(position) == Some(&'\'')).then_some(position + 1 - at)
 }
 
-fn lex_lines(lines: &[String], rules: LineRules) -> Vec<Vec<CellKind>> {
-    let rust = rules == LineRules::Rust;
+fn lex_lines(lines: &[String], rules: SourceRules) -> Vec<Vec<CellKind>> {
+    let rust = rules == SourceRules::Rust;
     let mut state = LexState::Normal;
     let mut result = Vec::with_capacity(lines.len());
     for line in lines {
@@ -657,7 +657,7 @@ fn mark_calls(lines: &mut [SyntaxLine], code: &[String]) {
 }
 
 impl FileSyntax {
-    pub(crate) fn parse(source: &str, rules: LineRules) -> Self {
+    pub(crate) fn parse(source: &str, rules: SourceRules) -> Self {
         let lines_text: Vec<String> = source.lines().map(str::to_string).collect();
         let cells = lex_lines(&lines_text, rules);
         let code = code_lines(&lines_text, &cells);
@@ -719,10 +719,10 @@ mod tests {
     use super::*;
 
     fn declaration_lines(source: &str) -> Vec<bool> {
-        declaration_lines_with(source, LineRules::Rust)
+        declaration_lines_with(source, SourceRules::Rust)
     }
 
-    fn declaration_lines_with(source: &str, rules: LineRules) -> Vec<bool> {
+    fn declaration_lines_with(source: &str, rules: SourceRules) -> Vec<bool> {
         FileSyntax::parse(source, rules)
             .lines
             .iter()
@@ -854,7 +854,7 @@ mod tests {
     fn scanner_ignores_delimiters_in_strings_and_comments() {
         let script = "function route(path = \"{)\") {\n    do_work(path);\n}\n";
         assert_eq!(
-            declaration_lines_with(script, LineRules::Script),
+            declaration_lines_with(script, SourceRules::JsTs),
             vec![true, false, false]
         );
         let rust = "fn label() -> &'static str {\n    // }\n    r#\"{\"#\n}\n";

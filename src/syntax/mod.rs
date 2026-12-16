@@ -1,44 +1,19 @@
+mod language;
 mod lines;
 mod rust;
 mod script;
 
 use std::ops::Range;
-use std::path::Path;
 
-pub(crate) use lines::{CellKind, FileSyntax, LineRules, SyntaxLine};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Language {
-    Rust,
-    Script,
-}
+pub(crate) use language::Language;
+pub(crate) use lines::{CellKind, FileSyntax, SourceRules, SyntaxLine};
 
 impl Language {
-    pub fn from_path(path: &Path) -> Option<Self> {
-        match path
-            .extension()
-            .and_then(|extension| extension.to_str())
-            .unwrap_or_default()
-            .to_ascii_lowercase()
-            .as_str()
-        {
-            "rs" => Some(Self::Rust),
-            "js" | "jsx" | "ts" | "tsx" | "mts" | "cts" | "mjs" | "cjs" => Some(Self::Script),
-            _ => None,
-        }
-    }
-
     fn parse(self, source: &str, file: &str) -> Option<SyntaxModel> {
         match self {
             Self::Rust => rust::parse(source),
-            Self::Script => script::parse(source, file),
-        }
-    }
-
-    pub(crate) fn line_rules(self) -> LineRules {
-        match self {
-            Self::Rust => LineRules::Rust,
-            Self::Script => LineRules::Script,
+            Self::JsTs => script::parse(source, file),
+            _ => None,
         }
     }
 }
@@ -50,18 +25,18 @@ pub(crate) enum SourceAnalysis {
         new: SyntaxModel,
     },
     Lines {
-        rules: LineRules,
+        rules: SourceRules,
         old: FileSyntax,
         new: FileSyntax,
     },
 }
 
 impl SourceAnalysis {
-    pub(crate) fn parse(old: &str, new: &str, file: &str, rules: LineRules) -> Self {
+    pub(crate) fn parse(old: &str, new: &str, file: &str, rules: SourceRules) -> Self {
         let language = match rules {
-            LineRules::Rust => Some(Language::Rust),
-            LineRules::Script => Some(Language::Script),
-            LineRules::Markup => None,
+            SourceRules::Rust => Some(Language::Rust),
+            SourceRules::JsTs => Some(Language::JsTs),
+            SourceRules::Markup => None,
         };
         if let Some(language) = language
             && let Some(old_model) = language.parse(old, file)

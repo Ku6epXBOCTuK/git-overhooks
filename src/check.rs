@@ -1,14 +1,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use crate::{
-    comments::parser::{Syntax, syntax_for},
-    common,
-    error::AppError,
-    git_util,
-    ignore::Ignores,
-    walk,
-};
+use crate::{common, error::AppError, git_util, ignore::Ignores, syntax::Language, walk};
 
 /// NOTE: every check loads the same ignore sources (gitignore, global and
 /// project .gohignore), so all of them skip the same files.
@@ -104,7 +97,7 @@ pub fn scan_files<T>(
     ignores: &Ignores,
     staged: bool,
     write: bool,
-    mut check: impl FnMut(&str, &Syntax, &str) -> (Option<String>, Vec<T>),
+    mut check: impl FnMut(&str, Language, &str) -> (Option<String>, Vec<T>),
 ) -> Result<(Vec<T>, Vec<String>, usize), AppError> {
     let mut findings = Vec::new();
     let mut broken_encoding = Vec::new();
@@ -114,10 +107,10 @@ pub fn scan_files<T>(
         if ignores.matches(file) {
             continue;
         }
-        let Some(syntax) = syntax_for(&root.join(file)) else {
+        let path = root.join(file);
+        let Some(language) = Language::from_path(&path) else {
             continue;
         };
-        let path = root.join(file);
         let source = read_source(root, file, staged)?;
 
         let source = match source {
@@ -129,7 +122,7 @@ pub fn scan_files<T>(
             Source::Binary | Source::Unreadable => continue,
         };
 
-        let (output, mut found) = check(file, &syntax, &source);
+        let (output, mut found) = check(file, language, &source);
 
         if output.is_some() {
             changed_files += 1;

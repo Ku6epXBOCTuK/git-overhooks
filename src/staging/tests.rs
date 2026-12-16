@@ -10,7 +10,7 @@ use crate::{
         plan::{StagePlan, plan},
         policy::FilePolicy,
     },
-    syntax::{FileSyntax, Language, SourceAnalysis},
+    syntax::{FileSyntax, Language, SourceAnalysis, SourceRules},
 };
 
 #[test]
@@ -26,39 +26,13 @@ fn file_policy_routes_manifests_sources_markup_and_text() {
     ] {
         assert_eq!(FilePolicy::from_path(file), FilePolicy::WholeFile, "{file}");
     }
-    assert_eq!(
-        FilePolicy::from_path("src/lib.rs"),
-        FilePolicy::Syntax(Language::Rust)
-    );
-    assert_eq!(
-        FilePolicy::from_path("web/app.ts"),
-        FilePolicy::Syntax(Language::Script)
-    );
-    for file in [
-        "web/app.js",
-        "web/app.jsx",
-        "web/app.tsx",
-        "web/app.mts",
-        "web/app.cts",
-    ] {
-        assert_eq!(
-            FilePolicy::from_path(file),
-            FilePolicy::Syntax(Language::Script),
-            "{file}"
-        );
+    for (language, extension) in Language::extensions() {
+        let file = format!("web/app.{extension}");
+        let expected = language
+            .source_rules()
+            .map_or(FilePolicy::Review, FilePolicy::Source);
+        assert_eq!(FilePolicy::from_path(&file), expected, "{file}");
     }
-    assert_eq!(
-        FilePolicy::from_path("web/App.svelte"),
-        FilePolicy::Heuristics
-    );
-    assert_eq!(
-        FilePolicy::from_path("web/index.html"),
-        FilePolicy::Heuristics
-    );
-    assert_eq!(
-        FilePolicy::from_path("web/style.css"),
-        FilePolicy::Heuristics
-    );
     assert_eq!(FilePolicy::from_path("README.md"), FilePolicy::Review);
     assert_eq!(FilePolicy::from_path("config.toml"), FilePolicy::Review);
 }
@@ -84,12 +58,7 @@ fn stage_text(source: &str, decision: &Decision) -> String {
 fn verdict_text(old: &str, new: &str) -> String {
     let old_source = format!("{old}\n");
     let new_source = format!("{new}\n");
-    let pair = SourceAnalysis::parse(
-        &old_source,
-        &new_source,
-        "a.rs",
-        Language::Rust.line_rules(),
-    );
+    let pair = SourceAnalysis::parse(&old_source, &new_source, "a.rs", SourceRules::Rust);
     let parsed_group = group(&replacement(old, new));
     let decision = decide(&parsed_group, &pair);
     stage_text(&old_source, &decision)
@@ -159,7 +128,7 @@ fn replacement_is_not_a_deletion() {
 fn pure_deletion_is_staged() {
     let diff = "diff --git a/a.rs b/a.rs\nindex 1111111..2222222 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +0,0 @@\n-if a > b {\n";
     let old = "if a > b {\n";
-    let pair = SourceAnalysis::parse(old, "", "a.rs", Language::Rust.line_rules());
+    let pair = SourceAnalysis::parse(old, "", "a.rs", SourceRules::Rust);
     let parsed_group = group(diff);
     let decision = decide(&parsed_group, &pair);
     assert_eq!(stage_text(old, &decision), "");
@@ -184,7 +153,7 @@ fn blank_addition_is_staged() {
     let old = "fn a() {}\nfn b() {}\n";
     let new = "fn a() {}\n\nfn b() {}\n";
     let diff = "diff --git a/a.rs b/a.rs\nindex 1111111..2222222 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -1,0 +2 @@\n+\n";
-    let pair = SourceAnalysis::parse(old, new, "a.rs", Language::Rust.line_rules());
+    let pair = SourceAnalysis::parse(old, new, "a.rs", SourceRules::Rust);
     let parsed_group = group(diff);
     let decision = decide(&parsed_group, &pair);
     assert_eq!(stage_text(old, &decision), new);
@@ -194,7 +163,7 @@ fn blank_addition_is_staged() {
 fn blank_replacement_in_mixed_group_is_staged() {
     let diff = "diff --git a/a.rs b/a.rs\nindex 1111111..2222222 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -1,2 +1,2 @@\n-\n-if a > b {\n+if a < b {\n";
     let old = "\nif a > b {\n";
-    let pair = SourceAnalysis::parse(old, "if a < b {\n", "a.rs", Language::Rust.line_rules());
+    let pair = SourceAnalysis::parse(old, "if a < b {\n", "a.rs", SourceRules::Rust);
     let parsed_group = group(diff);
     let decision = decide(&parsed_group, &pair);
     assert_eq!(stage_text(old, &decision), "if a > b {\n");
@@ -203,7 +172,7 @@ fn blank_replacement_in_mixed_group_is_staged() {
 #[test]
 fn pure_addition_is_skipped() {
     let diff = "diff --git a/a.rs b/a.rs\nindex 1111111..2222222 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -0,0 +1 @@\n+let x = 1;\n";
-    let pair = SourceAnalysis::parse("", "let x = 1;\n", "a.rs", Language::Rust.line_rules());
+    let pair = SourceAnalysis::parse("", "let x = 1;\n", "a.rs", SourceRules::Rust);
     let parsed_group = group(diff);
     let decision = decide(&parsed_group, &pair);
     assert_eq!(stage_text("", &decision), "");
@@ -213,7 +182,7 @@ fn pure_addition_is_skipped() {
 fn import_addition_is_staged() {
     let diff = "diff --git a/a.rs b/a.rs\nindex 1111111..2222222 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -0,0 +2 @@\n+    new::{ b ( c ) },\n";
     let source = "use crate::{\n    new::{ b ( c ) },\n    keep,\n};\n";
-    let pair = SourceAnalysis::parse("", source, "a.rs", Language::Rust.line_rules());
+    let pair = SourceAnalysis::parse("", source, "a.rs", SourceRules::Rust);
     let parsed_group = group(diff);
     let decision = decide(&parsed_group, &pair);
     assert_eq!(stage_text("", &decision), "    new::{ b ( c ) },\n");
@@ -645,7 +614,7 @@ fn collapsed_call_argument_is_staged() {
     let old = "fn build() {\n    let mut query = QueryBuilder::<Sqlite>::new(\n        \"SELECT created_at FROM activity\",\n    );\n}\n";
     let new =
         "fn build() {\n    let mut query = QueryBuilder::<Sqlite>::new(activity_columns());\n}\n";
-    let pair = SourceAnalysis::parse(old, new, "a.rs", Language::Rust.line_rules());
+    let pair = SourceAnalysis::parse(old, new, "a.rs", SourceRules::Rust);
     let parsed_group = group(diff);
     let decision = decide(&parsed_group, &pair);
     assert_eq!(stage_text(old, &decision), new);
@@ -773,8 +742,8 @@ fn char_changes_refuses_huge_lines() {
     let left = "a".repeat(3000);
     let right = "b".repeat(3000);
     assert!(char_changes(&left, &right).is_none());
-    let old = FileSyntax::parse(&left, Language::Rust.line_rules());
-    let new = FileSyntax::parse(&right, Language::Rust.line_rules());
+    let old = FileSyntax::parse(&left, SourceRules::Rust);
+    let new = FileSyntax::parse(&right, SourceRules::Rust);
     assert!(!pair_accepts(&old.lines[0], &new.lines[0], true));
 }
 

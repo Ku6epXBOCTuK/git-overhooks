@@ -28,10 +28,39 @@ pub struct WriteOptions {
 pub const LONG_ABOUT: &str = "Enforce comment rules: keyword, length, ascii.";
 
 pub fn help() -> String {
-    include_str!("comments_help.txt").replace(
-        "{{comments-script}}",
-        crate::hooks::Check::Comments.script_name(),
-    )
+    let extensions = crate::comments::parser::extension_groups()
+        .into_iter()
+        .map(|(marker, extensions)| format_extension_row(marker, &extensions))
+        .collect::<String>();
+    include_str!("comments_help.txt")
+        .replace("{{checked-extensions}}", &extensions)
+        .replace(
+            "{{comments-script}}",
+            crate::hooks::Check::Comments.script_name(),
+        )
+}
+
+fn format_extension_row(marker: &str, extensions: &[&str]) -> String {
+    let prefix = format!("     {marker:<4}");
+    let indent = " ".repeat(prefix.len());
+    let mut output = String::new();
+    let mut line = prefix;
+    let mut has_extension = false;
+
+    for extension in extensions {
+        if has_extension && line.len() + extension.len() > 92 {
+            output.push_str(line.trim_end());
+            output.push('\n');
+            line = indent.clone();
+        }
+        line.push_str(extension);
+        line.push(' ');
+        has_extension = true;
+    }
+
+    output.push_str(line.trim_end());
+    output.push('\n');
+    output
 }
 
 pub fn command_comments(args: &CommentsArgs) -> Result<(), AppError> {

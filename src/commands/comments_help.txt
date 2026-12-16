@@ -3,10 +3,7 @@ CHECKED FILES
    --staged:  staged files only, the content is read from the git index
    --all:     every file in the repository except ignored ones
    A file is checked when its extension has a comment syntax:
-     //   rs ts tsx mts cts js jsx mjs cjs go c h cc cpp hpp java kt kts cs swift scala
-          php m mm dart zig groovy gradle css scss sass less svelte vue astro html htm xml svg
-     #    py rb sh bash zsh fish ps1 toml yaml yml pl pm r jl ex exs nim make mk tf hcl cfg ini
-     --   sql lua hs adb
+{{checked-extensions}}
    Other files are not checked. Binary and unreadable files are skipped.
    A checked file that is not valid UTF-8 is a finding: broken encoding,
    re-save it as UTF-8. Real binaries are recognized by NUL or control bytes

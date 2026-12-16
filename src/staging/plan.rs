@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use crate::{
     error::AppError,
     git_util::{git_bytes, git_error, git_stdin, git_z, read_staged_bytes},
-    syntax::{LineRules, SourceAnalysis},
+    syntax::SourceAnalysis,
 };
 
 use super::{
@@ -98,7 +98,7 @@ pub fn plan(root: &Path) -> Result<StagePlan, AppError> {
                     whole_count += 1;
                 }
             }
-            FilePolicy::Syntax(_) | FilePolicy::Heuristics => hunk_paths.push(file),
+            FilePolicy::Source(_) => hunk_paths.push(file),
             FilePolicy::Review => {}
         }
     }
@@ -115,8 +115,7 @@ pub fn plan(root: &Path) -> Result<StagePlan, AppError> {
             .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
             .unwrap_or_default();
         let rules = match FilePolicy::from_path(file) {
-            FilePolicy::Syntax(language) => language.line_rules(),
-            FilePolicy::Heuristics => LineRules::Markup,
+            FilePolicy::Source(rules) => rules,
             FilePolicy::WholeFile | FilePolicy::Review => continue,
         };
         sources.insert(
