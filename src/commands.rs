@@ -234,29 +234,35 @@ EXIT CODE
     Run(RunArgs),
     #[command(
         about = "Stage deletions, imports and mechanical replacements",
-        long_about = "Stage removals, import lines, call arguments and field paths.",
+        long_about = "Stage mechanical changes classified by syntax trees.",
         after_long_help = r#"WHAT IS STAGED
-  A removed line is staged only when its hunk has no added lines at all
-  or the line is empty. Deletions are not reviewed. A line removed as part
-  of a replacement stays unstaged when the replacement is not accepted.
+  Rust, TypeScript, JavaScript and JSX files are parsed into syntax trees.
+  A change is staged when every changed token lies in a mechanical element
+  compared between the index and the working tree. An empty line is staged.
+  A removed line is staged when it belongs to a mechanical element; deleting
+  a statement stays unstaged. A deleted file is staged.
 
-  An added line is staged when it is empty, a declaration line, a call
-  argument, a field path or a renamed identifier. Detectors work on single
-  lines, so a replacement is staged even when its lines land in different
-  hunks.
+  Mechanical elements:
+  - A call argument inside an existing call. Changed arguments are checked
+    by type checks and tests.
+  - A field path such as entity.field1 -> entity.field2.field1 anywhere in
+    the code. Review algorithms and control flow, not the field passed to a
+    call; wrong fields are caught by type checks and tests.
+  - A struct, enum, interface, type alias, field, enum variant, array
+    element, import, attribute or destructuring binding. New declarations
+    of these kinds are staged. Import forms are use, mod, extern crate,
+    import, export from and require.
+  - A function signature of a function already in the index. A signature
+    covers attributes, modifiers, name, generics, parameters, where clause
+    and return type; its body is not a declaration. A new function stays
+    unstaged for review.
+  - Whitespace and line reflow that keeps the same tokens.
 
-  A declaration is an import, a struct or enum definition with its
-  attributes and fields, an interface, a type alias, a destructuring
-  binding, a destructured function parameter or a function signature.
-  A function signature covers attributes, modifiers, name, generics,
-  parameters, where clause and return type; its body is not a declaration.
-  A signature change of a function already in the index is staged.
-  A new function stays unstaged for review. Import forms are use, mod,
-  extern crate, import, export from and require. An argument changes
-  inside a call. A field path changes only identifiers and dots, as in
-  entity.field1 -> entity.field2.field1.
-
-  Other added lines stay unstaged for review.
+  Changes stay unstaged for review when they add statements or blocks,
+  change conditions, operators or literals, edit macro bodies or comments,
+  remove statements, or rename functions and variables outside a member
+  path. Files that do not parse and Svelte, HTML, CSS use the line
+  heuristics fallback.
 
 SCOPE
   The diff between the index and the working tree is used. Changes already

@@ -6,6 +6,7 @@ use std::process::{Command, Stdio};
 use crate::{
     error::AppError,
     git_util::{git, git_bytes, git_error, git_failed},
+    syntax::{self, SyntaxModel},
 };
 
 #[derive(Debug, Clone)]
@@ -22,9 +23,18 @@ pub struct Group {
 pub struct Decision {
     pub removed: Vec<bool>,
     pub added: Vec<bool>,
+    pairs: Vec<Option<usize>>,
 }
 
 impl Decision {
+    fn new(removed: Vec<bool>, added: Vec<bool>, pairs: Vec<Option<usize>>) -> Self {
+        Self {
+            removed,
+            added,
+            pairs,
+        }
+    }
+
     pub fn any(&self) -> bool {
         self.removed
             .iter()
@@ -239,14 +249,17 @@ pub struct FileSyntax {
 pub struct SourcePair {
     pub old: FileSyntax,
     pub new: FileSyntax,
+    models: Option<(SyntaxModel, SyntaxModel)>,
 }
 
 impl SourcePair {
     pub fn parse(old: &str, new: &str, file: &str) -> Self {
         let language = Language::from_path(file);
+        let models = syntax::parse(old, language, file).zip(syntax::parse(new, language, file));
         Self {
             old: FileSyntax::parse(old, language),
             new: FileSyntax::parse(new, language),
+            models,
         }
     }
 }
@@ -1095,7 +1108,35 @@ fn signature_matches(
     old_signature.name == new_signature.name && old_signature.kind == new_signature.kind
 }
 
+fn structured_decision(group: &Group, removed: Vec<bool>, added: Vec<bool>) -> Decision {
+    let (pairs, _) = align_lines(&group.removed, &group.added);
+    Decision::new(removed, added, pairs)
+}
+
 pub fn decide(group: &Group, source: &SourcePair) -> Decision {
+    if group.deleted {
+        return structured_decision(
+            group,
+            vec![true; group.removed.len()],
+            vec![true; group.added.len()],
+        );
+    }
+    if let Some((old_model, new_model)) = &source.models
+        && let Some((removed, added)) = syntax::classify(
+            group.old_start,
+            group.new_start,
+            &group.removed,
+            &group.added,
+            old_model,
+            new_model,
+        )
+    {
+        return structured_decision(group, removed, added);
+    }
+    decide_heuristics(group, source)
+}
+
+fn decide_heuristics(group: &Group, source: &SourcePair) -> Decision {
     let anchor_index = if group.removed.is_empty() {
         group.old_start.checked_sub(1)
     } else if group.old_start > 0 {
@@ -1201,7 +1242,7 @@ pub fn decide(group: &Group, source: &SourcePair) -> Decision {
         })
         .collect();
 
-    Decision { removed, added }
+    Decision::new(removed, added, old_to_new)
 }
 
 #[derive(Default)]
@@ -1288,7 +1329,15 @@ pub fn apply(root: &Path, accepted: &[(Group, Decision)]) -> Result<(), AppError
     let mut files: BTreeMap<&str, FileEdit> = BTreeMap::new();
     for (group, decision) in accepted {
         let edit = files.entry(&group.file).or_default();
-        let (old_to_new, new_to_old) = align_lines(&group.removed, &group.added);
+        let old_to_new = &decision.pairs;
+        let mut new_to_old = vec![None; group.added.len()];
+        for (index, paired) in old_to_new.iter().enumerate() {
+            if let Some(new_index) = *paired
+                && let Some(slot) = new_to_old.get_mut(new_index)
+            {
+                *slot = Some(index);
+            }
+        }
         for (index, paired) in old_to_new.iter().enumerate() {
             let at = group.old_start + index;
             if decision.removed.get(index).copied().unwrap_or(false) {
@@ -1906,18 +1955,18 @@ mod tests {
     }
 
     #[test]
-    fn collapsed_call_is_not_a_deletion() {
+    fn collapsed_call_argument_is_staged() {
         let diff = "diff --git a/a.rs b/a.rs\nindex 1111111..2222222 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -2,3 +2 @@\n-    let mut query = QueryBuilder::<Sqlite>::new(\n-        \"SELECT created_at FROM activity\",\n-    );\n+    let mut query = QueryBuilder::<Sqlite>::new(activity_columns());\n";
         let old = "fn build() {\n    let mut query = QueryBuilder::<Sqlite>::new(\n        \"SELECT created_at FROM activity\",\n    );\n}\n";
         let new = "fn build() {\n    let mut query = QueryBuilder::<Sqlite>::new(activity_columns());\n}\n";
         let pair = SourcePair::parse(old, new, "a.rs");
         let decision = decide(&group(diff), &pair);
-        assert_eq!(decision.removed, [false, false, false]);
-        assert_eq!(decision.added, [false]);
+        assert_eq!(decision.removed, [true, true, true]);
+        assert_eq!(decision.added, [true]);
     }
 
     #[test]
-    fn apply_leaves_collapsed_call_untouched() {
+    fn apply_stages_collapsed_call_argument() {
         let root = repo("collapsed-call");
         let base = "fn build() {\n    let mut query = QueryBuilder::<Sqlite>::new(\n        \"SELECT created_at, source, client, op, entity FROM activity WHERE 1 = 1\",\n    );\n}\n";
         std::fs::write(root.join("a.rs"), base).unwrap();
@@ -1926,13 +1975,9 @@ mod tests {
         let worktree = "fn build() {\n    let mut query = QueryBuilder::<Sqlite>::new(activity_columns());\n}\n";
         std::fs::write(root.join("a.rs"), worktree).unwrap();
 
-        let planned: Vec<(Group, Decision)> = planned(&root, worktree)
-            .into_iter()
-            .filter(|(_, decision)| decision.any())
-            .collect();
-        assert!(planned.is_empty());
+        let planned = planned(&root, worktree);
         apply(&root, &planned).unwrap();
-        assert_eq!(staged(&root, "a.rs"), base);
+        assert_eq!(staged(&root, "a.rs"), worktree);
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -2090,6 +2135,127 @@ mod tests {
     }
 
     #[test]
+    fn ast_stages_field_replacement_and_skips_logic_changes() {
+        let root = repo("ast-field");
+        let base = "fn run(entity: &Entity) {\n    let value = entity.field1;\n    if a > b {\n        use_value(value);\n    }\n}\n";
+        std::fs::write(root.join("a.rs"), base).unwrap();
+        git(&root, &["add", "a.rs"]);
+        git(&root, &["commit", "-qm", "base"]);
+        let worktree = "fn run(entity: &Entity) {\n    let value = entity.field2.field1;\n    if a < b {\n        use_value(value);\n    }\n}\n";
+        std::fs::write(root.join("a.rs"), worktree).unwrap();
+        let expected = "fn run(entity: &Entity) {\n    let value = entity.field2.field1;\n    if a > b {\n        use_value(value);\n    }\n}\n";
+
+        assert_eq!(stage_all(&root, worktree), expected);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ast_skips_macro_body_and_statement_changes() {
+        let root = repo("ast-macro");
+        let base = "fn run() {\n    log!(first);\n    let tail = 1;\n}\n";
+        std::fs::write(root.join("a.rs"), base).unwrap();
+        git(&root, &["add", "a.rs"]);
+        git(&root, &["commit", "-qm", "base"]);
+        let worktree = "fn run() {\n    log!(first, second);\n    let tail = 2;\n    extra();\n}\n";
+        std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+        assert_eq!(stage_all(&root, worktree), base);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ast_skips_deleted_statement() {
+        let root = repo("ast-delete-logic");
+        let base = "fn run() {\n    first();\n    second();\n}\n";
+        std::fs::write(root.join("a.rs"), base).unwrap();
+        git(&root, &["add", "a.rs"]);
+        git(&root, &["commit", "-qm", "base"]);
+        let worktree = "fn run() {\n    first();\n}\n";
+        std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+        assert_eq!(stage_all(&root, worktree), base);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ast_script_stages_declarations_arguments_arrays_and_skips_conditions() {
+        let root = repo("ast-ts");
+        let base = "interface Props {\n\tclient: string;\n}\n\nexport function run(db: Db) {\n\tconst items = [1, 2];\n\tif (a > b) {\n\t\tload(db, items);\n\t}\n}\n";
+        std::fs::write(root.join("a.ts"), base).unwrap();
+        git(&root, &["add", "a.ts"]);
+        git(&root, &["commit", "-qm", "base"]);
+        let worktree = "import { helper } from \"./helper\";\n\ninterface Props {\n\tclient: string;\n\tactor: string;\n}\n\nexport function run(db: Db) {\n\tconst items = [1, 2, 3];\n\tif (a < b) {\n\t\tload(\n\t\t\tdb,\n\t\t\titems,\n\t\t\thelper(),\n\t\t);\n\t}\n}\n";
+        std::fs::write(root.join("a.ts"), worktree).unwrap();
+        let expected = "import { helper } from \"./helper\";\n\ninterface Props {\n\tclient: string;\n\tactor: string;\n}\n\nexport function run(db: Db) {\n\tconst items = [1, 2, 3];\n\tif (a > b) {\n\t\tload(\n\t\t\tdb,\n\t\t\titems,\n\t\t\thelper(),\n\t\t);\n\t}\n}\n";
+
+        let indexed = base;
+        let pair = SourcePair::parse(indexed, worktree, "a.ts");
+        let diff = git_bytes(&root, &["diff", "--unified=0", "--no-color"]).unwrap();
+        let accepted = groups(&diff)
+            .unwrap()
+            .into_iter()
+            .map(|group| {
+                let decision = decide(&group, &pair);
+                (group, decision)
+            })
+            .filter(|(_, decision)| decision.any())
+            .collect::<Vec<_>>();
+        apply(&root, &accepted).unwrap();
+        assert_eq!(staged(&root, "a.ts"), expected);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ast_jsx_stages_attribute_addition() {
+        let root = repo("ast-tsx");
+        let base = "export function View({ title }: Props) {\n\treturn <button title={title}>run</button>;\n}\n";
+        std::fs::write(root.join("a.tsx"), base).unwrap();
+        git(&root, &["add", "a.tsx"]);
+        git(&root, &["commit", "-qm", "base"]);
+        let worktree = "export function View({ title }: Props) {\n\treturn <button title={title} disabled>run</button>;\n}\n";
+        std::fs::write(root.join("a.tsx"), worktree).unwrap();
+        let pair = SourcePair::parse(base, worktree, "a.tsx");
+        let diff = git_bytes(&root, &["diff", "--unified=0", "--no-color"]).unwrap();
+        let accepted = groups(&diff)
+            .unwrap()
+            .into_iter()
+            .map(|group| {
+                let decision = decide(&group, &pair);
+                (group, decision)
+            })
+            .filter(|(_, decision)| decision.any())
+            .collect::<Vec<_>>();
+        apply(&root, &accepted).unwrap();
+        assert_eq!(staged(&root, "a.tsx"), worktree);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn ast_ts_arrow_and_destructuring_changes_are_staged() {
+        let root = repo("ast-ts-arrow");
+        let base = "type Props = {\n\tclient: string;\n};\n\nconst read = ({ client }: Props) => client;\n";
+        std::fs::write(root.join("a.ts"), base).unwrap();
+        git(&root, &["add", "a.ts"]);
+        git(&root, &["commit", "-qm", "base"]);
+        let worktree = "type Props = {\n\tclient: string;\n\tactor: string;\n};\n\nconst read = ({ client, actor }: Props) => client;\n";
+        std::fs::write(root.join("a.ts"), worktree).unwrap();
+        let pair = SourcePair::parse(base, worktree, "a.ts");
+        let diff = git_bytes(&root, &["diff", "--unified=0", "--no-color"]).unwrap();
+        let accepted = groups(&diff)
+            .unwrap()
+            .into_iter()
+            .map(|group| {
+                let decision = decide(&group, &pair);
+                (group, decision)
+            })
+            .filter(|(_, decision)| decision.any())
+            .collect::<Vec<_>>();
+        apply(&root, &accepted).unwrap();
+        assert_eq!(staged(&root, "a.ts"), worktree);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn apply_reports_missing_index_entry() {
         let root = repo("missing-entry");
         let group = Group {
@@ -2100,10 +2266,7 @@ mod tests {
             added: Vec::new(),
             deleted: false,
         };
-        let decision = Decision {
-            removed: vec![true],
-            added: Vec::new(),
-        };
+        let decision = Decision::new(vec![true], Vec::new(), vec![None]);
         let error = apply(&root, &[(group, decision)]).unwrap_err();
         assert!(
             error.to_string().contains("git ls-files --stage"),

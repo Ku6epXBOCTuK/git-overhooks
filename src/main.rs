@@ -26,6 +26,7 @@ mod ignore;
 #[cfg(unix)]
 mod permissions;
 mod staging;
+mod syntax;
 mod walk;
 
 fn setup() -> Result<(), AppError> {

@@ -39,7 +39,7 @@ goh check                    # check that core.hooksPath points to goh
 goh fix-perms                # add exec bits to hook scripts (Unix)
 goh run pre-commit           # run the hook chain without a commit
 goh commit fix "bug" parser  # create a conventional commit through git
-goh auto                     # stage mechanical changes, skip mixed hunks
+goh auto                     # stage mechanical changes by syntax tree
 goh comments                 # report comment problems
 goh comments --staged        # check staged files only
 goh ascii                    # check test names and messages for ASCII
@@ -65,8 +65,22 @@ built from the source code, so it stays in sync with the code.
   remove, diagnose.
 - `goh run --help`: manual hook run, arguments, available sources.
 - `goh commit --help`: conventional header, arguments, hooks, exit code.
-- `goh auto --help`: staged changes, mixed hunks, exit code.
+- `goh auto --help`: syntax tree staging rules, fallback, exit code.
 - Hook order and the list of built-in checks: [`src/hooks.rs`](src/hooks.rs).
+
+## Auto staging rules
+
+`goh auto` parses Rust, TypeScript, JavaScript and JSX files into syntax trees
+and stages changes inside mechanical elements: call arguments, field path
+replacements, imports, attributes, struct/enum/interface fields, enum variants,
+type aliases, array elements, destructuring bindings and existing function
+signatures. A field path replacement such as `entity.field1` ->
+`entity.field2.field1` is staged anywhere in code: review logic and control
+flow, not the field passed to a call. Type checks and tests catch a wrong field.
+
+New statements, blocks, conditions, operators, literals, macro bodies and
+deleted statements stay unstaged for review. Files that do not parse and Svelte,
+HTML and CSS files fall back to line heuristics.
 
 ## Add your own hook
 
