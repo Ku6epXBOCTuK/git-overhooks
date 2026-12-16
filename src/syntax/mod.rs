@@ -142,7 +142,6 @@ pub fn parse(source: &str, language: Language, file: &str) -> Option<SyntaxModel
     match language {
         Language::Rust => rust::parse(source),
         Language::Script => script::parse(source, file),
-        Language::Other => None,
     }
 }
 

@@ -233,14 +233,21 @@ EXIT CODE
     )]
     Run(RunArgs),
     #[command(
-        about = "Stage deletions, imports and mechanical replacements",
-        long_about = "Stage mechanical changes classified by syntax trees.",
+        about = "Stage deletions, mechanical edits and package files",
+        long_about = "Stage mechanical changes classified by syntax trees and package files whole.",
         after_long_help = r#"WHAT IS STAGED
+  Deletions of tracked files are staged.
+
+  Manifests and lock files are staged whole, regardless of content:
+  Cargo.toml, Cargo.lock, package.json, package-lock.json, pnpm-lock.yaml,
+  yarn.lock, pyproject.toml, poetry.lock, go.mod, go.sum and similar known
+  package files. New and renamed package files are staged too.
+
   Rust, TypeScript, JavaScript and JSX files are parsed into syntax trees.
   A change is staged when every changed token lies in a mechanical element
   compared between the index and the working tree. An empty line is staged.
   A removed line is staged when it belongs to a mechanical element; deleting
-  a statement stays unstaged. A deleted file is staged.
+  a statement stays unstaged.
 
   Mechanical elements:
   - A call argument inside an existing call. Changed arguments are checked
@@ -262,11 +269,13 @@ EXIT CODE
   change conditions, operators or literals, edit macro bodies or comments,
   remove statements, or rename functions and variables outside a member
   path. Files that do not parse and Svelte, HTML, CSS use the line
-  heuristics fallback.
+  heuristics fallback. Other files, including README and ordinary text files,
+  stay unstaged for review.
 
 SCOPE
   The diff between the index and the working tree is used. Changes already
-  staged are left as they are. Untracked files are not part of git diff.
+  staged are left as they are. Untracked source and text files are not part of
+  git diff; untracked package files are staged.
 
 EXIT CODE
   0  the command completed, skipped hunks are reported

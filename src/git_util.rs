@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus};
+use std::process::{Command, ExitStatus, Stdio};
 
 use crate::error::AppError;
 
@@ -76,6 +77,34 @@ pub(crate) fn git_bytes(root: &Path, args: &[&str]) -> Result<Vec<u8>, AppError>
         return Err(git_failed(args, output.status, &output.stderr));
     }
 
+    Ok(output.stdout)
+}
+
+pub(crate) fn git_stdin(root: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, AppError> {
+    let command = format!("git {}", args.join(" "));
+    let mut child = Command::new("git")
+        .args(args)
+        .current_dir(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| git_error(&command, err.to_string()))?;
+    {
+        let mut stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| git_error(&command, "stdin is not piped"))?;
+        stdin
+            .write_all(input)
+            .map_err(|err| git_error(&command, err.to_string()))?;
+    }
+    let output = child
+        .wait_with_output()
+        .map_err(|err| git_error(&command, err.to_string()))?;
+    if !output.status.success() {
+        return Err(git_failed(args, output.status, &output.stderr));
+    }
     Ok(output.stdout)
 }
 

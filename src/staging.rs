@@ -1,11 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Stdio};
 
 use crate::{
     error::AppError,
-    git_util::{git, git_bytes, git_error, git_failed},
+    git_util::{git, git_bytes, git_error, git_stdin},
     syntax::{self, SyntaxModel},
 };
 
@@ -16,7 +14,6 @@ pub struct Group {
     pub new_start: usize,
     pub removed: Vec<String>,
     pub added: Vec<String>,
-    pub deleted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,17 +73,11 @@ pub fn groups(diff: &[u8]) -> Result<Vec<Group>, AppError> {
     let mut result = Vec::new();
     let mut group: Option<Group> = None;
     let mut file = String::new();
-    let mut deleted = false;
 
     for line in text.split('\n') {
         if line.starts_with("diff --git ") {
             push_group(&mut result, &mut group);
             file.clear();
-            deleted = false;
-            continue;
-        }
-        if line.starts_with("deleted file mode") {
-            deleted = true;
             continue;
         }
         if line.starts_with("@@ ") {
@@ -98,7 +89,6 @@ pub fn groups(diff: &[u8]) -> Result<Vec<Group>, AppError> {
                     new_start: new,
                     removed: Vec::new(),
                     added: Vec::new(),
-                    deleted,
                 });
             }
             continue;
@@ -182,22 +172,85 @@ fn declaration_kind(line: &str) -> Option<DeclarationKind> {
 pub enum Language {
     Rust,
     Script,
-    Other,
 }
 
-impl Language {
+const WHOLE_FILE_NAMES: &[&str] = &[
+    "Cargo.toml",
+    "Cargo.lock",
+    "package.json",
+    "package-lock.json",
+    "npm-shrinkwrap.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "bun.lock",
+    "bun.lockb",
+    "pyproject.toml",
+    "poetry.lock",
+    "uv.lock",
+    "pdm.lock",
+    "Pipfile",
+    "Pipfile.lock",
+    "go.mod",
+    "go.sum",
+    "Gemfile",
+    "Gemfile.lock",
+    "composer.json",
+    "composer.lock",
+    "pubspec.yaml",
+    "pubspec.lock",
+    "mix.exs",
+    "mix.lock",
+    "flake.lock",
+    "deno.json",
+    "deno.jsonc",
+    "deno.lock",
+    "pom.xml",
+    "build.gradle",
+    "build.gradle.kts",
+    "settings.gradle",
+    "settings.gradle.kts",
+    "gradle.lockfile",
+    "packages.lock.json",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilePolicy {
+    Syntax(Language),
+    Heuristics,
+    WholeFile,
+    Review,
+}
+
+impl FilePolicy {
     pub fn from_path(file: &str) -> Self {
-        let extension = file
-            .rsplit('.')
-            .next()
+        let path = Path::new(file);
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default();
+        if is_whole_file(name) {
+            return Self::WholeFile;
+        }
+        let extension = path
+            .extension()
+            .and_then(|extension| extension.to_str())
             .unwrap_or_default()
             .to_ascii_lowercase();
         match extension.as_str() {
-            "rs" => Self::Rust,
-            "js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs" => Self::Script,
-            _ => Self::Other,
+            "rs" => Self::Syntax(Language::Rust),
+            "js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs" => Self::Syntax(Language::Script),
+            "svelte" | "html" | "htm" | "css" => Self::Heuristics,
+            _ => Self::Review,
         }
     }
+}
+
+fn is_whole_file(name: &str) -> bool {
+    WHOLE_FILE_NAMES.contains(&name)
+        || name.ends_with(".lock")
+        || name.ends_with("-lock.json")
+        || name.ends_with("-lock.yaml")
+        || name.ends_with("-lock.toml")
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -253,13 +306,20 @@ pub struct SourcePair {
 }
 
 impl SourcePair {
-    pub fn parse(old: &str, new: &str, file: &str) -> Self {
-        let language = Language::from_path(file);
+    pub fn parse(old: &str, new: &str, file: &str, language: Language) -> Self {
         let models = syntax::parse(old, language, file).zip(syntax::parse(new, language, file));
         Self {
             old: FileSyntax::parse(old, language),
             new: FileSyntax::parse(new, language),
             models,
+        }
+    }
+
+    pub fn parse_heuristics(old: &str, new: &str) -> Self {
+        Self {
+            old: FileSyntax::parse_heuristics(old),
+            new: FileSyntax::parse_heuristics(new),
+            models: None,
         }
     }
 }
@@ -314,7 +374,7 @@ fn rust_char_literal_len(chars: &[char], at: usize) -> Option<usize> {
     (chars.get(position) == Some(&'\'')).then_some(position + 1 - at)
 }
 
-fn lex_lines(lines: &[String], language: Language) -> Vec<Vec<CellKind>> {
+fn lex_lines(lines: &[String], language: Option<Language>) -> Vec<Vec<CellKind>> {
     let mut state = LexState::Normal;
     let mut result = Vec::with_capacity(lines.len());
     for line in lines {
@@ -398,7 +458,7 @@ fn lex_lines(lines: &[String], language: Language) -> Vec<Vec<CellKind>> {
                     }
                     let previous_is_ident = index > 0
                         && (chars[index - 1].is_alphanumeric() || chars[index - 1] == '_');
-                    if language == Language::Rust
+                    if language == Some(Language::Rust)
                         && !previous_is_ident
                         && let Some((prefix_len, hashes)) = raw_string_prefix(&chars, index)
                     {
@@ -413,7 +473,7 @@ fn lex_lines(lines: &[String], language: Language) -> Vec<Vec<CellKind>> {
                         index += prefix_len;
                         continue;
                     }
-                    if ch == '"' || (ch == '`' && language != Language::Rust) {
+                    if ch == '"' || (ch == '`' && language != Some(Language::Rust)) {
                         cells[index] = CellKind::String;
                         state = LexState::Quoted {
                             quote: ch,
@@ -424,7 +484,7 @@ fn lex_lines(lines: &[String], language: Language) -> Vec<Vec<CellKind>> {
                         continue;
                     }
                     if ch == '\'' {
-                        if language == Language::Rust {
+                        if language == Some(Language::Rust) {
                             if let Some(length) = rust_char_literal_len(&chars, index) {
                                 for cell in &mut cells[index..index + length] {
                                     *cell = CellKind::String;
@@ -817,6 +877,14 @@ fn mark_calls(lines: &mut [SyntaxLine], code: &[String]) {
 
 impl FileSyntax {
     pub fn parse(source: &str, language: Language) -> Self {
+        Self::parse_with_language(source, Some(language))
+    }
+
+    pub fn parse_heuristics(source: &str) -> Self {
+        Self::parse_with_language(source, None)
+    }
+
+    fn parse_with_language(source: &str, language: Option<Language>) -> Self {
         let lines_text: Vec<String> = source.lines().map(str::to_string).collect();
         let cells = lex_lines(&lines_text, language);
         let code = code_lines(&lines_text, &cells);
@@ -1114,13 +1182,6 @@ fn structured_decision(group: &Group, removed: Vec<bool>, added: Vec<bool>) -> D
 }
 
 pub fn decide(group: &Group, source: &SourcePair) -> Decision {
-    if group.deleted {
-        return structured_decision(
-            group,
-            vec![true; group.removed.len()],
-            vec![true; group.added.len()],
-        );
-    }
     if let Some((old_model, new_model)) = &source.models
         && let Some((removed, added)) = syntax::classify(
             group.old_start,
@@ -1250,7 +1311,6 @@ struct FileEdit {
     remove: BTreeSet<usize>,
     replace: BTreeMap<usize, String>,
     insert: BTreeMap<usize, Vec<String>>,
-    delete_file: bool,
 }
 
 fn build_content(old: &[u8], edit: &FileEdit) -> Vec<u8> {
@@ -1291,34 +1351,6 @@ fn build_content(old: &[u8], edit: &FileEdit) -> Vec<u8> {
         content.push(b'\n');
     }
     content
-}
-
-fn git_stdin(root: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, AppError> {
-    let command = format!("git {}", args.join(" "));
-    let mut child = Command::new("git")
-        .args(args)
-        .current_dir(root)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|err| git_error(&command, err.to_string()))?;
-    {
-        let mut stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| git_error(&command, "stdin is not piped"))?;
-        stdin
-            .write_all(input)
-            .map_err(|err| git_error(&command, err.to_string()))?;
-    }
-    let output = child
-        .wait_with_output()
-        .map_err(|err| git_error(&command, err.to_string()))?;
-    if !output.status.success() {
-        return Err(git_failed(args, output.status, &output.stderr));
-    }
-    Ok(output.stdout)
 }
 
 pub fn apply(root: &Path, accepted: &[(Group, Decision)]) -> Result<(), AppError> {
@@ -1366,16 +1398,9 @@ pub fn apply(root: &Path, accepted: &[(Group, Decision)]) -> Result<(), AppError
                 .unwrap_or(fallback);
             edit.insert.entry(anchor).or_default().push(text.clone());
         }
-        if group.deleted && decision.removed.iter().all(|take| *take) {
-            edit.delete_file = true;
-        }
     }
 
     for (file, edit) in files {
-        if edit.delete_file {
-            git(root, &["update-index", "--force-remove", file])?;
-            continue;
-        }
         let args = ["ls-files", "--stage", "--", file];
         let staged = git(root, &args)?;
         let mode = match staged.first().and_then(|line| line.split(' ').next()) {
@@ -1401,7 +1426,46 @@ pub fn apply(root: &Path, accepted: &[(Group, Decision)]) -> Result<(), AppError
 
 #[cfg(test)]
 mod tests {
+    use std::process::Command;
+
     use super::*;
+
+    #[test]
+    fn file_policy_routes_manifests_sources_markup_and_text() {
+        for file in [
+            "Cargo.toml",
+            "Cargo.lock",
+            "package.json",
+            "pnpm-lock.yaml",
+            "nested/package.json",
+            "uv.lock",
+            "go.mod",
+        ] {
+            assert_eq!(FilePolicy::from_path(file), FilePolicy::WholeFile, "{file}");
+        }
+        assert_eq!(
+            FilePolicy::from_path("src/lib.rs"),
+            FilePolicy::Syntax(Language::Rust)
+        );
+        assert_eq!(
+            FilePolicy::from_path("web/app.ts"),
+            FilePolicy::Syntax(Language::Script)
+        );
+        assert_eq!(
+            FilePolicy::from_path("web/App.svelte"),
+            FilePolicy::Heuristics
+        );
+        assert_eq!(
+            FilePolicy::from_path("web/index.html"),
+            FilePolicy::Heuristics
+        );
+        assert_eq!(
+            FilePolicy::from_path("web/style.css"),
+            FilePolicy::Heuristics
+        );
+        assert_eq!(FilePolicy::from_path("README.md"), FilePolicy::Review);
+        assert_eq!(FilePolicy::from_path("config.toml"), FilePolicy::Review);
+    }
 
     fn group(diff: &str) -> Group {
         let groups = groups(diff.as_bytes()).unwrap();
@@ -1430,13 +1494,13 @@ mod tests {
     fn verdict(old: &str, new: &str) -> Decision {
         let old_source = format!("{old}\n");
         let new_source = format!("{new}\n");
-        let pair = SourcePair::parse(&old_source, &new_source, "a.rs");
+        let pair = SourcePair::parse(&old_source, &new_source, "a.rs", Language::Rust);
         decide(&group(&replacement(old, new)), &pair)
     }
 
     fn planned(root: &Path, worktree: &str) -> Vec<(Group, Decision)> {
         let indexed = String::from_utf8(git_bytes(root, &["show", ":a.rs"]).unwrap()).unwrap();
-        let pair = SourcePair::parse(&indexed, worktree, "a.rs");
+        let pair = SourcePair::parse(&indexed, worktree, "a.rs", Language::Rust);
         let diff = git_bytes(root, &["diff", "--unified=0", "--no-color"]).unwrap();
         groups(&diff)
             .unwrap()
@@ -1614,7 +1678,7 @@ mod tests {
     #[test]
     fn pure_deletion_is_staged() {
         let diff = "diff --git a/a.rs b/a.rs\nindex 1111111..2222222 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +0,0 @@\n-if a > b {\n";
-        let pair = SourcePair::parse("if a > b {\n", "", "a.rs");
+        let pair = SourcePair::parse("if a > b {\n", "", "a.rs", Language::Rust);
         let decision = decide(&group(diff), &pair);
         assert_eq!(decision.removed, [true]);
         assert_eq!(decision.added, Vec::<bool>::new());
@@ -1641,14 +1705,14 @@ mod tests {
     fn blank_addition_is_staged() {
         let diff = "diff --git a/a.rs b/a.rs\nindex 1111111..2222222 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -0,0 +2 @@\n+\n";
         let source = "fn a() {}\n\nfn b() {}\n";
-        let pair = SourcePair::parse("", source, "a.rs");
+        let pair = SourcePair::parse("", source, "a.rs", Language::Rust);
         assert_eq!(decide(&group(diff), &pair).added, [true]);
     }
 
     #[test]
     fn blank_replacement_in_mixed_group_is_staged() {
         let diff = "diff --git a/a.rs b/a.rs\nindex 1111111..2222222 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -1,2 +1,2 @@\n-\n-if a > b {\n+if a < b {\n";
-        let pair = SourcePair::parse("\nif a > b {\n", "if a < b {\n", "a.rs");
+        let pair = SourcePair::parse("\nif a > b {\n", "if a < b {\n", "a.rs", Language::Rust);
         let decision = decide(&group(diff), &pair);
         assert_eq!(decision.removed, [true, false]);
         assert_eq!(decision.added, [false]);
@@ -1657,7 +1721,7 @@ mod tests {
     #[test]
     fn pure_addition_is_skipped() {
         let diff = "diff --git a/a.rs b/a.rs\nindex 1111111..2222222 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -0,0 +1 @@\n+let x = 1;\n";
-        let pair = SourcePair::parse("", "let x = 1;\n", "a.rs");
+        let pair = SourcePair::parse("", "let x = 1;\n", "a.rs", Language::Rust);
         assert_eq!(decide(&group(diff), &pair).added, [false]);
     }
 
@@ -1665,7 +1729,7 @@ mod tests {
     fn import_addition_is_staged() {
         let diff = "diff --git a/a.rs b/a.rs\nindex 1111111..2222222 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -0,0 +2 @@\n+    new::{ b ( c ) },\n";
         let source = "use crate::{\n    new::{ b ( c ) },\n    keep,\n};\n";
-        let pair = SourcePair::parse("", source, "a.rs");
+        let pair = SourcePair::parse("", source, "a.rs", Language::Rust);
         assert_eq!(decide(&group(diff), &pair).added, [true]);
     }
 
@@ -1959,7 +2023,7 @@ mod tests {
         let diff = "diff --git a/a.rs b/a.rs\nindex 1111111..2222222 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -2,3 +2 @@\n-    let mut query = QueryBuilder::<Sqlite>::new(\n-        \"SELECT created_at FROM activity\",\n-    );\n+    let mut query = QueryBuilder::<Sqlite>::new(activity_columns());\n";
         let old = "fn build() {\n    let mut query = QueryBuilder::<Sqlite>::new(\n        \"SELECT created_at FROM activity\",\n    );\n}\n";
         let new = "fn build() {\n    let mut query = QueryBuilder::<Sqlite>::new(activity_columns());\n}\n";
-        let pair = SourcePair::parse(old, new, "a.rs");
+        let pair = SourcePair::parse(old, new, "a.rs", Language::Rust);
         let decision = decide(&group(diff), &pair);
         assert_eq!(decision.removed, [true, true, true]);
         assert_eq!(decision.added, [true]);
@@ -2189,7 +2253,7 @@ mod tests {
         let expected = "import { helper } from \"./helper\";\n\ninterface Props {\n\tclient: string;\n\tactor: string;\n}\n\nexport function run(db: Db) {\n\tconst items = [1, 2, 3];\n\tif (a > b) {\n\t\tload(\n\t\t\tdb,\n\t\t\titems,\n\t\t\thelper(),\n\t\t);\n\t}\n}\n";
 
         let indexed = base;
-        let pair = SourcePair::parse(indexed, worktree, "a.ts");
+        let pair = SourcePair::parse(indexed, worktree, "a.ts", Language::Script);
         let diff = git_bytes(&root, &["diff", "--unified=0", "--no-color"]).unwrap();
         let accepted = groups(&diff)
             .unwrap()
@@ -2214,7 +2278,7 @@ mod tests {
         git(&root, &["commit", "-qm", "base"]);
         let worktree = "export function View({ title }: Props) {\n\treturn <button title={title} disabled>run</button>;\n}\n";
         std::fs::write(root.join("a.tsx"), worktree).unwrap();
-        let pair = SourcePair::parse(base, worktree, "a.tsx");
+        let pair = SourcePair::parse(base, worktree, "a.tsx", Language::Script);
         let diff = git_bytes(&root, &["diff", "--unified=0", "--no-color"]).unwrap();
         let accepted = groups(&diff)
             .unwrap()
@@ -2239,7 +2303,7 @@ mod tests {
         git(&root, &["commit", "-qm", "base"]);
         let worktree = "type Props = {\n\tclient: string;\n\tactor: string;\n};\n\nconst read = ({ client, actor }: Props) => client;\n";
         std::fs::write(root.join("a.ts"), worktree).unwrap();
-        let pair = SourcePair::parse(base, worktree, "a.ts");
+        let pair = SourcePair::parse(base, worktree, "a.ts", Language::Script);
         let diff = git_bytes(&root, &["diff", "--unified=0", "--no-color"]).unwrap();
         let accepted = groups(&diff)
             .unwrap()
@@ -2264,7 +2328,6 @@ mod tests {
             new_start: 1,
             removed: vec!["old".to_string()],
             added: Vec::new(),
-            deleted: false,
         };
         let decision = Decision::new(vec![true], Vec::new(), vec![None]);
         let error = apply(&root, &[(group, decision)]).unwrap_err();
