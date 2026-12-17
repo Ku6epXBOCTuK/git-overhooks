@@ -56,7 +56,32 @@ const JSDOC_TAGS: &[&str] = &[
     "@public",
 ];
 
-const JSDOC_LINKS: &[&str] = &["{@link", "{@linkcode", "{@linkplain}"];
+const JSDOC_LINKS: &[&str] = &["link", "linkcode", "linkplain"];
+
+fn has_block_tag(line: &str) -> bool {
+    JSDOC_TAGS.iter().any(|tag| {
+        line.strip_prefix(tag).is_some_and(|rest| {
+            rest.is_empty()
+                || !rest
+                    .chars()
+                    .next()
+                    .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-')
+        })
+    })
+}
+
+fn has_inline_link(line: &str) -> bool {
+    line.match_indices("{@").any(|(start, _)| {
+        let after = &line[start + 2..];
+        let name_len = after
+            .bytes()
+            .take_while(|byte| byte.is_ascii_alphanumeric())
+            .count();
+        let name = &after[..name_len];
+        let boundary = after[name_len..].chars().next();
+        JSDOC_LINKS.contains(&name) && boundary.is_none_or(|ch| ch.is_whitespace() || ch == '}')
+    })
+}
 
 fn strip_block_decoration(raw: &str) -> String {
     let trimmed = raw.trim_start();
@@ -90,10 +115,10 @@ pub fn signal(contents: &[String]) -> Option<Signal> {
         let line = strip_block_decoration(line);
         let line = line.trim();
 
-        if JSDOC_TAGS.iter().any(|tag| line.starts_with(tag)) {
+        if has_block_tag(line) {
             return Some(Signal::Tag);
         }
-        if JSDOC_LINKS.iter().any(|link| line.contains(link)) {
+        if has_inline_link(line) {
             return Some(Signal::Link);
         }
         if line.contains("```") {
@@ -404,9 +429,23 @@ mod tests {
             Some(Signal::Link)
         );
         assert_eq!(
+            signal(&contents(&["* see {@linkcode helper}"])),
+            Some(Signal::Link)
+        );
+        assert_eq!(
+            signal(&contents(&["* see {@linkplain Foo}"])),
+            Some(Signal::Link)
+        );
+        assert_eq!(
             signal(&contents(&["* [docs](https://example.com)"])),
             Some(Signal::Link)
         );
+    }
+
+    #[test]
+    fn malformed_tag_and_link_are_not_signals() {
+        assert_eq!(signal(&contents(&["* see {@linksomething Foo"])), None);
+        assert_eq!(signal(&contents(&["* @parameter x"])), None);
     }
 
     #[test]

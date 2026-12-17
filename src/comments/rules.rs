@@ -2,6 +2,7 @@ use crate::syntax::Language;
 
 use super::{
     config::CommentConfig,
+    lexer::Span,
     parser::{CommentBlock, CommentKind},
 };
 
@@ -17,9 +18,6 @@ fn is_word_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_'
 }
 
-/// NOTE: decorations are the wrappers people put around a keyword
-/// (`**NOTE**`, `[NOTE]`, `- NOTE`, `1. NOTE`); they are recognized and
-/// dropped, so the keyword itself is what decides the block.
 fn decoration_len(text: &str) -> Option<usize> {
     let bytes = text.as_bytes();
 
@@ -58,8 +56,6 @@ fn parse_head(line: &str, is_block: bool) -> Option<Head> {
         index += 1;
     }
 
-    // NOTE: the leading star of a block comment belongs to the block style,
-    // not to the keyword, so it is kept as part of the prefix.
     if is_block && bytes.get(index) == Some(&b'*') {
         index += 1;
         while index < bytes.len() && bytes[index].is_ascii_whitespace() {
@@ -131,6 +127,12 @@ pub enum Action {
     DocNonAscii,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextEdit {
+    pub span: Span,
+    pub replacement: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct Keyword {
     pub raw: String,
@@ -139,52 +141,53 @@ pub struct Keyword {
 
 #[derive(Debug, Clone)]
 pub struct Outcome {
-    pub block: CommentBlock,
     pub actions: Vec<Action>,
     pub keyword: Option<Keyword>,
+    pub edits: Vec<TextEdit>,
 }
 
 pub fn apply(block: &CommentBlock, config: &CommentConfig, language: Language) -> Outcome {
     if block.kind == CommentKind::RustDoc {
-        let actions = if block.contents.iter().any(|line| !line.is_ascii()) {
+        let actions = if block.lines.iter().any(|line| !line.text.is_ascii()) {
             vec![Action::DocNonAscii]
         } else {
             Vec::new()
         };
         return Outcome {
-            block: block.clone(),
             actions,
             keyword: None,
+            edits: Vec::new(),
         };
     }
 
-    let mut contents = block.contents.clone();
-
-    while contents.len() > 1 && contents.last().is_some_and(|c| c.trim().is_empty()) {
-        contents.pop();
+    let mut effective = block.lines.len();
+    while effective > 1 && block.lines[effective - 1].text.trim().is_empty() {
+        effective -= 1;
     }
 
+    let is_block = block.is_block();
     let mut actions = Vec::new();
-    let is_block = block.close.is_some();
+    let mut edits = Vec::new();
 
-    let head = contents
+    let head = block.lines[..effective]
         .iter()
-        .position(|line| parse_head(line, is_block).is_some())
+        .position(|line| parse_head(&line.text, is_block).is_some())
         .unwrap_or(0);
 
-    let head_info = parse_head(&contents[head], is_block);
+    let head_info = parse_head(&block.lines[head].text, is_block);
+    let original_head = block.lines[head].text.clone();
+    let mut head_text = original_head.clone();
 
     let keyword = if let Some(info) = &head_info {
         if let Some(canonical) = config.canonical_keyword(&info.word, language) {
-            let line = contents[head].clone();
-            let zone = line[info.zone_start..info.zone_end].to_string();
+            let zone = original_head[info.zone_start..info.zone_end].to_string();
 
             if zone != canonical {
-                let mut rebuilt = String::with_capacity(line.len());
-                rebuilt.push_str(&line[..info.zone_start]);
+                let mut rebuilt = String::with_capacity(original_head.len());
+                rebuilt.push_str(&original_head[..info.zone_start]);
                 rebuilt.push_str(&canonical);
-                rebuilt.push_str(&line[info.zone_end..]);
-                contents[head] = rebuilt;
+                rebuilt.push_str(&original_head[info.zone_end..]);
+                head_text = rebuilt;
                 actions.push(Action::Normalized);
             }
 
@@ -201,29 +204,51 @@ pub fn apply(block: &CommentBlock, config: &CommentConfig, language: Language) -
         None
     };
 
-    if contents.iter().any(|line| !line.is_ascii()) {
+    if block.lines[..effective]
+        .iter()
+        .any(|line| !line.text.is_ascii())
+    {
         actions.push(Action::NonAscii);
     }
 
     let max = config.max_lines.max(1);
 
-    if contents.len() - head > max {
-        let lines = contents.len() - head;
-        let marked = mark_truncated(&contents[head], is_block);
-        let mut truncated = contents[..head].to_vec();
-        truncated.push(marked);
-        truncated.extend(contents[head + 1..head + max].iter().cloned());
-        contents = truncated;
+    if effective - head > max {
+        let lines = effective - head;
+        head_text = mark_truncated(&head_text, is_block);
         actions.push(Action::Truncated { lines, max });
+        let last_kept = head + max - 1;
+
+        if let Some(close) = &block.close {
+            let start = block.lines[last_kept].end();
+            let end = close.start;
+            if start <= end {
+                edits.push(TextEdit {
+                    span: Span::new(start, end),
+                    replacement: close.prefix.clone(),
+                });
+            }
+        } else if let Some(first_dropped) = block.lines.get(head + max) {
+            let last_dropped = block.lines.last().unwrap_or(first_dropped);
+            edits.push(TextEdit {
+                span: Span::new(first_dropped.line_start, last_dropped.line_end),
+                replacement: String::new(),
+            });
+        }
+    }
+
+    if head_text != original_head {
+        let head_line = &block.lines[head];
+        edits.push(TextEdit {
+            span: Span::new(head_line.start, head_line.end()),
+            replacement: head_text,
+        });
     }
 
     Outcome {
-        block: CommentBlock {
-            contents,
-            ..block.clone()
-        },
         actions,
         keyword,
+        edits,
     }
 }
 
@@ -233,50 +258,52 @@ mod tests {
     use crate::comments::{
         config::Directives,
         doc::DocPolicy,
-        parser::{self, Syntax},
+        lexer::StringStyle,
+        parser::{self, BlockDelimiters, Syntax},
     };
 
-    fn blocks(source: &str) -> Vec<CommentBlock> {
-        let syntax = Syntax {
+    fn slash() -> Syntax {
+        Syntax {
             language: Language::JsTs,
             line: &["//"],
-            block: true,
-            html: false,
+            blocks: &[BlockDelimiters::C],
+            doc: DocPolicy::none(),
+            strings: StringStyle::default(),
+        }
+    }
+
+    fn script() -> Syntax {
+        Syntax {
+            language: Language::JsTs,
+            line: &["//"],
+            blocks: &[BlockDelimiters::C],
             doc: DocPolicy::jsdoc(false),
-            strings: crate::comments::strings::StringStyle::default(),
-        };
-        parser::parse(source, &syntax)
+            strings: StringStyle::default(),
+        }
     }
 
-    fn render(source: &str) -> String {
-        let original: Vec<&str> = source.lines().collect();
-        let mut out: Vec<String> = Vec::new();
-        let mut cursor = 0;
-
-        for block in blocks(source) {
-            out.extend(
-                original[cursor..block.start]
-                    .iter()
-                    .map(ToString::to_string),
-            );
-            out.extend(block.render());
-            cursor = block.end + 1;
-        }
-        out.extend(original[cursor..].iter().map(ToString::to_string));
-
-        let mut text = out.join("\n");
-        if source.ends_with('\n') {
-            text.push('\n');
-        }
-        text
+    fn blocks(source: &str) -> Vec<CommentBlock> {
+        parser::parse(source, &slash())
     }
 
-    fn outcome(source: &str) -> Outcome {
-        apply(
+    fn apply_edits(source: &str, outcome: &Outcome) -> String {
+        let mut out = source.to_string();
+        let mut edits = outcome.edits.clone();
+        edits.sort_by_key(|edit| std::cmp::Reverse(edit.span.start));
+        for edit in edits {
+            out.replace_range(edit.span.start..edit.span.end, &edit.replacement);
+        }
+        out
+    }
+
+    fn outcome(source: &str) -> (Outcome, String) {
+        let outcome = apply(
             &blocks(source).remove(0),
             &CommentConfig::default(),
             Language::JsTs,
-        )
+        );
+        let rendered = apply_edits(source, &outcome);
+        (outcome, rendered)
     }
 
     fn rust_outcome(source: &str) -> Outcome {
@@ -289,15 +316,16 @@ mod tests {
 
     #[test]
     fn removes_comment_without_keyword() {
-        let outcome = outcome("// just a comment\nlet x = 1;\n");
+        let (outcome, _) = outcome("// just a comment\nlet x = 1;\n");
         assert!(outcome.actions.contains(&Action::NoKeyword));
     }
 
     #[test]
     fn keeps_note() {
-        let outcome = outcome("// NOTE: keep\n");
+        let source = "// NOTE: keep\n";
+        let (outcome, rendered) = outcome(source);
         assert_eq!(outcome.actions, Vec::new());
-        assert_eq!(outcome.block.render(), vec!["// NOTE: keep"]);
+        assert_eq!(rendered, source);
     }
 
     #[test]
@@ -309,61 +337,54 @@ mod tests {
             ("// FixMe: x\n", "// FIXME: x\n"),
         ];
         for (source, expected) in cases {
-            let outcome = outcome(source);
+            let (outcome, rendered) = outcome(source);
             assert!(outcome.actions.contains(&Action::Normalized), "{source}");
-            assert_eq!(outcome.block.render().remove(0), expected.trim_end());
+            assert_eq!(rendered, expected);
         }
     }
 
     #[test]
     fn truncates_to_three_lines_with_note() {
         let source = "// NOTE: one\n// two\n// three\n// four\n// five\n";
-        let outcome = outcome(source);
+        let (outcome, rendered) = outcome(source);
         assert_eq!(
             outcome.actions,
             vec![Action::Truncated { lines: 5, max: 3 }]
         );
-        assert_eq!(
-            outcome.block.render(),
-            vec![
-                "// NOTE: [cut] one".to_string(),
-                "// two".to_string(),
-                "// three".to_string(),
-            ]
-        );
+        assert_eq!(rendered, "// NOTE: [cut] one\n// two\n// three\n");
     }
 
     #[test]
     fn normalizes_keyword_inside_block_comment() {
         let source = "/** to-do: fix it */\nlet x = 1;\n";
-        let outcome = outcome(source);
+        let blocks = parser::parse(source, &script());
+        let outcome = apply(&blocks[0], &CommentConfig::default(), Language::JsTs);
         assert!(outcome.actions.contains(&Action::Normalized));
-        assert_eq!(outcome.block.render(), vec!["/** TODO: fix it */"]);
+        assert_eq!(
+            apply_edits(source, &outcome),
+            "/** TODO: fix it */\nlet x = 1;\n"
+        );
     }
 
     #[test]
     fn truncates_block_comment_without_losing_star() {
         let source = "/**\n * NOTE: one\n * two\n * three\n * four\n */\nlet x = 1;\n";
-        let outcome = outcome(source);
+        let blocks = parser::parse(source, &script());
+        let outcome = apply(&blocks[0], &CommentConfig::default(), Language::JsTs);
         assert!(
             outcome
                 .actions
                 .contains(&Action::Truncated { lines: 4, max: 3 })
         );
         assert_eq!(
-            outcome.block.render(),
-            vec![
-                "/**".to_string(),
-                " * NOTE: [cut] one".to_string(),
-                " * two".to_string(),
-                " * three */".to_string(),
-            ]
+            apply_edits(source, &outcome),
+            "/**\n * NOTE: [cut] one\n * two\n * three */\nlet x = 1;\n"
         );
     }
 
     #[test]
     fn detects_non_ascii() {
-        let outcome = outcome("// NOTE: привет\n");
+        let (outcome, _) = outcome("// NOTE: привет\n");
         assert!(outcome.actions.contains(&Action::NonAscii));
         assert_eq!(outcome.actions.len(), 1);
     }
@@ -371,7 +392,7 @@ mod tests {
     #[test]
     fn reports_length_and_keyword_together() {
         let source = "// plain text\n// second\n// third\n// fourth\n";
-        let outcome = outcome(source);
+        let (outcome, _) = outcome(source);
         assert!(outcome.actions.contains(&Action::NoKeyword));
         assert!(
             outcome
@@ -383,7 +404,7 @@ mod tests {
     #[test]
     fn reports_non_ascii_and_length_together() {
         let source = "// NOTE: привет\n// second\n// third\n// fourth\n";
-        let outcome = outcome(source);
+        let (outcome, _) = outcome(source);
         assert!(outcome.actions.contains(&Action::NonAscii));
         assert!(
             outcome
@@ -405,47 +426,51 @@ mod tests {
         ];
 
         for (source, expected) in cases {
-            let outcome = outcome(source);
+            let (outcome, rendered) = outcome(source);
             assert!(!outcome.actions.contains(&Action::NoKeyword), "{source}");
             assert!(outcome.actions.contains(&Action::Normalized), "{source}");
-            assert_eq!(outcome.block.render().remove(0), expected.trim_end());
+            assert_eq!(rendered, expected);
         }
     }
 
     #[test]
     fn keeps_block_star_when_dropping_decorations() {
         let source = "/** **NOTE**: x */\nlet x = 1;\n";
-        let outcome = outcome(source);
+        let blocks = parser::parse(source, &script());
+        let outcome = apply(&blocks[0], &CommentConfig::default(), Language::JsTs);
         assert!(outcome.actions.contains(&Action::Normalized));
-        assert_eq!(outcome.block.render(), vec!["/** NOTE: x */"]);
+        assert_eq!(
+            apply_edits(source, &outcome),
+            "/** NOTE: x */\nlet x = 1;\n"
+        );
     }
 
     #[test]
     fn keyword_on_the_second_line_is_ignored() {
-        let source = "// plain text\n// NOTE: x\n";
-        let outcome = outcome(source);
+        let (outcome, _) = outcome("// plain text\n// NOTE: x\n");
         assert!(outcome.actions.contains(&Action::NoKeyword));
     }
 
     #[test]
     fn decoration_only_line_is_skipped() {
         let source = "// **\n// NOTE: x\n";
-        let outcome = outcome(source);
+        let (outcome, rendered) = outcome(source);
         assert_eq!(outcome.actions, Vec::new());
-        assert_eq!(outcome.block.render(), vec!["// **", "// NOTE: x"]);
+        assert_eq!(rendered, source);
     }
 
     #[test]
     fn render_keeps_code_around_trailing_comment() {
         let source = "let x = 1; // NOTE: it\n";
-        assert_eq!(render(source), source);
+        let (outcome, rendered) = outcome(source);
+        assert_eq!(rendered, source);
+        assert!(outcome.edits.is_empty());
     }
 
     #[test]
     fn rust_doc_reports_only_ascii() {
         let outcome = rust_outcome("/// # Примеры\n/// text\npub fn f() {}\n");
         assert_eq!(outcome.actions, vec![Action::DocNonAscii]);
-        assert_eq!(outcome.block.contents, vec![" # Примеры", " text"]);
     }
 
     #[test]

@@ -1,8 +1,8 @@
 pub mod config;
 pub mod doc;
+pub mod lexer;
 pub mod parser;
 pub mod rules;
-pub mod strings;
 
 use std::path::Path;
 
@@ -14,8 +14,9 @@ use crate::{
 };
 
 use config::CommentConfig;
+use lexer::{SourceLine, Span, line_index, source_lines};
 use parser::{CommentKind, Syntax};
-use rules::Action;
+use rules::{Action, TextEdit};
 
 #[derive(Debug)]
 pub struct Finding {
@@ -59,6 +60,72 @@ impl Report {
     }
 }
 
+fn whitespace_or_bom(ch: char) -> bool {
+    ch.is_whitespace() || ch == '\u{feff}'
+}
+
+fn removal_edit(
+    source: &str,
+    lines: &[SourceLine],
+    block: &parser::CommentBlock,
+) -> Option<TextEdit> {
+    let token = block.tokens.first()?;
+    let first_line = block.lines.first()?;
+
+    if block.close.is_none() {
+        let last_line = block.lines.last()?;
+        let prefix = &source[first_line.line_start..token.span.start];
+        if prefix.chars().all(whitespace_or_bom) {
+            return Some(TextEdit {
+                span: Span::new(first_line.line_start, last_line.line_end),
+                replacement: String::new(),
+            });
+        }
+        let mut start = token.span.start;
+        while start > first_line.line_start && matches!(source.as_bytes()[start - 1], b' ' | b'\t')
+        {
+            start -= 1;
+        }
+        return Some(TextEdit {
+            span: Span::new(start, token.span.end),
+            replacement: String::new(),
+        });
+    }
+
+    let start_line_number = line_index(lines, token.span.start);
+    let end_line_number = line_index(lines, token.span.end.saturating_sub(1));
+    let start_line = &lines[start_line_number];
+    let end_line = &lines[end_line_number];
+    let prefix = &source[start_line.start..token.span.start];
+    let suffix = &source[token.span.end..end_line.text_end];
+    let prefix_is_space = prefix.chars().all(whitespace_or_bom);
+    let suffix_is_space = suffix.chars().all(whitespace_or_bom);
+
+    if prefix_is_space && suffix_is_space {
+        return Some(TextEdit {
+            span: Span::new(start_line.start, end_line.end),
+            replacement: String::new(),
+        });
+    }
+
+    let mut start = token.span.start;
+    let mut end = token.span.end;
+    if prefix_is_space {
+        while end < end_line.text_end && matches!(source.as_bytes()[end], b' ' | b'\t') {
+            end += 1;
+        }
+    } else {
+        while start > start_line.start && matches!(source.as_bytes()[start - 1], b' ' | b'\t') {
+            start -= 1;
+        }
+    }
+
+    Some(TextEdit {
+        span: Span::new(start, end),
+        replacement: String::new(),
+    })
+}
+
 fn process_source(
     source: &str,
     file: &str,
@@ -76,11 +143,11 @@ fn process_source(
         return (None, Vec::new());
     }
 
-    let mut lines: Vec<String> = source.lines().map(str::to_string).collect();
-    let mut groups: Vec<Vec<Finding>> = Vec::new();
-    let mut changed = false;
+    let lines = source_lines(source);
+    let mut findings = Vec::new();
+    let mut edits = Vec::new();
 
-    for block in blocks.iter().rev() {
+    for block in &blocks {
         let outcome = rules::apply(block, config, syntax.language);
         let keyword = outcome.keyword.as_ref().map(|k| k.canonical.clone());
         let original = outcome.keyword.as_ref().map(|k| k.raw.clone());
@@ -90,7 +157,7 @@ fn process_source(
             .iter()
             .map(|action| Finding {
                 file: file.to_string(),
-                line: block.start + 1,
+                line: block.start_line + 1,
                 action: action.clone(),
                 keyword: keyword.clone(),
                 original: original.clone(),
@@ -103,45 +170,27 @@ fn process_source(
             // NOTE: a block that disappears takes all its other problems with
             // it, so only the removal is reported for it.
             block_findings.retain(|finding| finding.action == Action::NoKeyword);
-            changed = true;
-            if block.pre.is_empty() {
-                lines.drain(block.start..=block.end);
-            } else {
-                lines[block.start] = block.indent.trim_end().to_string();
-                lines.drain(block.start + 1..=block.end);
+            if let Some(edit) = removal_edit(source, &lines, block) {
+                edits.push(edit);
             }
-            groups.push(block_findings);
-            continue;
+        } else {
+            edits.extend(outcome.edits);
         }
 
-        let dirty = block_findings.iter().any(|finding| {
-            matches!(
-                finding.action,
-                Action::Normalized | Action::Truncated { .. }
-            )
-        });
-
-        if dirty {
-            changed = true;
-            let span = block.end - block.start + 1;
-            lines.splice(block.start..block.start + span, outcome.block.render());
-        }
-
-        groups.push(block_findings);
+        findings.extend(block_findings);
     }
 
-    let mut findings: Vec<Finding> = Vec::new();
-    for group in groups.into_iter().rev() {
-        findings.extend(group);
-    }
-
-    if !changed {
+    if edits.is_empty() {
         return (None, findings);
     }
 
-    let mut output = lines.join("\n");
-    if source.ends_with('\n') {
-        output.push('\n');
+    edits.sort_by_key(|edit| std::cmp::Reverse(edit.span.start));
+    let mut output = source.to_string();
+    let mut boundary = source.len();
+    for edit in edits {
+        debug_assert!(edit.span.end <= boundary);
+        output.replace_range(edit.span.start..edit.span.end, &edit.replacement);
+        boundary = edit.span.start;
     }
 
     (Some(output), findings)
@@ -317,10 +366,9 @@ mod tests {
         Syntax {
             language: crate::syntax::Language::JsTs,
             line: &["//"],
-            block: true,
-            html: false,
+            blocks: &[parser::BlockDelimiters::C],
             doc: DocPolicy::jsdoc(false),
-            strings: crate::comments::strings::StringStyle::default(),
+            strings: lexer::StringStyle::default(),
         }
     }
 
@@ -383,7 +431,7 @@ mod tests {
         let source = "let a = r#\"\n    // text\n\"#;\n// drop me\n";
         let rust = Syntax {
             language: crate::syntax::Language::Rust,
-            strings: crate::comments::strings::StringStyle::Raw,
+            strings: lexer::StringStyle::Raw,
             ..syntax()
         };
         let (output, findings) =
@@ -776,6 +824,68 @@ mod tests {
         let (_, findings) = run_rust(source, false);
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].action, Action::NoKeyword);
+    }
+
+    #[test]
+    fn jsdoc_linkplain_is_documentation() {
+        let source = "/** See {@linkplain Foo}. */\nexport function f() {}\n";
+        let (output, findings) = process_source(
+            source,
+            "src/App.ts",
+            &syntax(),
+            &CommentConfig::default(),
+            false,
+        );
+        assert_eq!(output, None);
+        assert!(findings.is_empty());
+    }
+
+    #[test]
+    fn comment_after_block_close_is_reported() {
+        let source = "/* eslint-disable */ // plain note\n";
+        let (_, findings) = run(source);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].line, 1);
+        assert_eq!(findings[0].action, Action::NoKeyword);
+    }
+
+    #[test]
+    fn comment_on_block_close_line_is_reported() {
+        let source = "/* eslint-disable\n*/ // plain note\n";
+        let (_, findings) = run(source);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].line, 2);
+    }
+
+    #[test]
+    fn comment_after_triple_quote_close_is_reported() {
+        let syntax = parser::syntax_for(crate::syntax::Language::Python);
+        let source = "x = \"\"\"\ntext\n\"\"\" # plain note\n";
+        let (_, findings) =
+            process_source(source, "a.py", &syntax, &CommentConfig::default(), false);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].line, 3);
+    }
+
+    #[test]
+    fn comment_after_yaml_block_scalar_dedent_is_reported() {
+        let syntax = parser::syntax_for(crate::syntax::Language::Yaml);
+        let source = "key: |\n  text\nnext: 1 # plain note\n";
+        let (_, findings) =
+            process_source(source, "a.yaml", &syntax, &CommentConfig::default(), false);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].line, 3);
+    }
+
+    #[test]
+    fn rewrite_preserves_crlf_line_endings() {
+        let source = "// to-do: x\r\nlet y = 2;\r\n";
+        let (output, _) = run(source);
+        assert_eq!(output.as_deref(), Some("// TODO: x\r\nlet y = 2;\r\n"));
+
+        let source = "// drop\r\nlet a = 1;\r\n";
+        let (output, _) = run_with_remove(source);
+        assert_eq!(output.as_deref(), Some("let a = 1;\r\n"));
     }
 
     #[test]

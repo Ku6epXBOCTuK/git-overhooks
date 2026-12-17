@@ -2,13 +2,31 @@ use crate::syntax::Language;
 
 use super::config::Directives;
 use super::doc::{self, DocPolicy, Marker};
-use super::strings::StringStyle;
+use super::lexer::{
+    CommentToken, SourceLine, StringStyle, TokenKind, line_index, source_lines, tokenize,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockDelimiters {
+    pub open: &'static str,
+    pub close: &'static str,
+}
+
+impl BlockDelimiters {
+    pub const C: Self = Self {
+        open: "/*",
+        close: "*/",
+    };
+    pub const HTML: Self = Self {
+        open: "<!--",
+        close: "-->",
+    };
+}
 
 pub struct Syntax {
     pub language: Language,
     pub line: &'static [&'static str],
-    pub block: bool,
-    pub html: bool,
+    pub blocks: &'static [BlockDelimiters],
     pub doc: DocPolicy,
     pub strings: StringStyle,
 }
@@ -16,70 +34,52 @@ pub struct Syntax {
 const SLASH: &[&str] = &["//"];
 const HASH: &[&str] = &["#"];
 const DASH: &[&str] = &["--"];
-
-const BLOCK_OPEN: &str = "/*";
-const BLOCK_CLOSE: &str = "*/";
-const HTML_OPEN: &str = "<!--";
-const HTML_CLOSE: &str = "-->";
+const NO_BLOCKS: &[BlockDelimiters] = &[];
+const C_BLOCKS: &[BlockDelimiters] = &[BlockDelimiters::C];
+const C_HTML_BLOCKS: &[BlockDelimiters] = &[BlockDelimiters::C, BlockDelimiters::HTML];
 
 pub fn syntax_for(language: Language) -> Syntax {
-    let (line, block, html, doc, strings): (
+    let (line, blocks, doc, strings): (
         &'static [&'static str],
-        bool,
-        bool,
+        &'static [BlockDelimiters],
         DocPolicy,
         StringStyle,
     ) = match language {
-        Language::Rust => (
-            SLASH,
-            true,
-            false,
-            DocPolicy::rustdoc(false),
-            StringStyle::Raw,
-        ),
+        Language::Rust => (SLASH, C_BLOCKS, DocPolicy::rustdoc(false), StringStyle::Raw),
         Language::JsTs => (
             SLASH,
-            true,
-            false,
+            C_BLOCKS,
             DocPolicy::jsdoc(false),
             StringStyle::Backtick,
         ),
         Language::ComponentScript => (
             SLASH,
-            true,
-            true,
+            C_HTML_BLOCKS,
             DocPolicy::jsdoc(false),
             StringStyle::Backtick,
         ),
-        Language::Markup => (SLASH, true, true, DocPolicy::none(), StringStyle::Plain),
+        Language::Markup => (SLASH, C_HTML_BLOCKS, DocPolicy::none(), StringStyle::Plain),
         Language::Css | Language::CFamily => {
-            (SLASH, true, false, DocPolicy::none(), StringStyle::Plain)
+            (SLASH, C_BLOCKS, DocPolicy::none(), StringStyle::Plain)
         }
-        Language::Go => (SLASH, true, false, DocPolicy::none(), StringStyle::Backtick),
-        Language::Php => (SLASH, true, false, DocPolicy::none(), StringStyle::Heredoc),
+        Language::Go => (SLASH, C_BLOCKS, DocPolicy::none(), StringStyle::Backtick),
+        Language::Php => (SLASH, C_BLOCKS, DocPolicy::none(), StringStyle::Heredoc),
         Language::Python | Language::Toml => {
-            (HASH, false, false, DocPolicy::none(), StringStyle::Triple)
+            (HASH, NO_BLOCKS, DocPolicy::none(), StringStyle::Triple)
         }
         Language::Shell | Language::Ruby => {
-            (HASH, false, false, DocPolicy::none(), StringStyle::Heredoc)
+            (HASH, NO_BLOCKS, DocPolicy::none(), StringStyle::Heredoc)
         }
-        Language::Yaml => (
-            HASH,
-            false,
-            false,
-            DocPolicy::none(),
-            StringStyle::YamlBlock,
-        ),
-        Language::HashPlain => (HASH, false, false, DocPolicy::none(), StringStyle::Plain),
-        Language::Lua => (DASH, false, false, DocPolicy::none(), StringStyle::LuaLong),
-        Language::DashPlain => (DASH, false, false, DocPolicy::none(), StringStyle::Plain),
+        Language::Yaml => (HASH, NO_BLOCKS, DocPolicy::none(), StringStyle::YamlBlock),
+        Language::HashPlain => (HASH, NO_BLOCKS, DocPolicy::none(), StringStyle::Plain),
+        Language::Lua => (DASH, NO_BLOCKS, DocPolicy::none(), StringStyle::LuaLong),
+        Language::DashPlain => (DASH, NO_BLOCKS, DocPolicy::none(), StringStyle::Plain),
     };
 
     Syntax {
         language,
         line,
-        block,
-        html,
+        blocks,
         doc,
         strings,
     }
@@ -104,111 +104,113 @@ pub enum CommentKind {
 }
 
 #[derive(Debug, Clone)]
+pub struct CommentLine {
+    pub text: String,
+    pub start: usize,
+    pub line_start: usize,
+    pub line_end: usize,
+}
+
+impl CommentLine {
+    pub fn end(&self) -> usize {
+        self.start + self.text.len()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct BlockClose {
+    pub start: usize,
+    pub prefix: String,
+}
+
+#[derive(Debug, Clone)]
 pub struct CommentBlock {
     pub kind: CommentKind,
-    pub start: usize,
-    pub end: usize,
-    pub marker: String,
-    pub indent: String,
-    pub pre: String,
-    pub close: Option<String>,
-    pub contents: Vec<String>,
+    pub tokens: Vec<CommentToken>,
+    pub lines: Vec<CommentLine>,
+    pub close: Option<BlockClose>,
+    pub start_line: usize,
 }
 
 impl CommentBlock {
-    pub fn render(&self) -> Vec<String> {
-        if let Some(close) = &self.close {
-            let last = self.contents.len().saturating_sub(1);
-            return self
-                .contents
-                .iter()
-                .enumerate()
-                .map(|(index, content)| {
-                    let mut line = String::from(&self.indent);
-                    if index == 0 {
-                        line.push_str(&self.marker);
-                    }
-                    line.push_str(content);
-                    if index == last {
-                        line.push_str(close);
-                    }
-                    line
-                })
-                .collect();
-        }
-
-        self.contents
-            .iter()
-            .enumerate()
-            .map(|(index, content)| {
-                if index == 0 {
-                    if self.pre.is_empty() {
-                        format!("{}{}{}", self.indent, self.marker, content)
-                    } else {
-                        format!("{}{}{}", self.indent, self.pre, content)
-                    }
-                } else {
-                    format!("{}{}{}", self.indent, self.marker, content)
-                }
-            })
-            .collect()
+    pub fn is_block(&self) -> bool {
+        self.close.is_some()
     }
 }
 
-fn find_marker<'a>(trimmed: &'a str, markers: &[&'a str]) -> Option<&'a str> {
-    markers
-        .iter()
-        .filter(|m| trimmed.starts_with(**m))
-        .max_by_key(|m| m.len())
-        .copied()
+fn clean_content(raw: &str) -> String {
+    raw.trim_end_matches('\r').trim_end().to_string()
 }
 
-/// NOTE: detects a marker placed after code on the same line; quoted text is
-/// treated as code so string literals containing "//" are never rewritten.
-fn find_trailing_marker<'a>(trimmed: &'a str, markers: &[&'a str]) -> Option<(&'a str, usize)> {
-    let mut best: Option<(&str, usize)> = None;
+fn is_leading(source: &str, line: &SourceLine, offset: usize) -> bool {
+    source[line.start..offset]
+        .chars()
+        .all(|ch| ch.is_whitespace() || ch == '\u{feff}')
+}
 
-    for marker in markers {
-        let mut from = 0;
-        while let Some(index) = trimmed[from..].find(marker) {
-            let start = from + index;
-            from = start + marker.len();
+fn line_content(
+    source: &str,
+    lines: &[SourceLine],
+    token: &CommentToken,
+    marker_len: usize,
+) -> CommentLine {
+    let line_index_value = line_index(lines, token.span.start);
+    let bounds = &lines[line_index_value];
+    let content_start = token.span.start + marker_len;
+    CommentLine {
+        text: clean_content(&source[content_start..token.span.end]),
+        start: content_start,
+        line_start: bounds.start,
+        line_end: bounds.end,
+    }
+}
 
-            if start == 0 || !trimmed[..start].ends_with([' ', '\t']) {
-                continue;
-            }
-            if trimmed[..start].trim().is_empty() {
-                continue;
-            }
+fn block_content_lines(
+    source: &str,
+    lines: &[SourceLine],
+    token: &CommentToken,
+    close: &str,
+) -> Vec<CommentLine> {
+    let start_line = line_index(lines, token.span.start);
+    let end_line = line_index(lines, token.span.end.saturating_sub(1));
+    let body_start = token.span.start + token.open.len();
+    let body_end = token.span.end - close.len();
 
-            let rest = &trimmed[start + marker.len()..];
-            let looks_like_text = !rest.contains(['"', '\'', '`'])
-                && rest
-                    .trim_start()
-                    .chars()
-                    .next()
-                    .is_some_and(|c| c.is_ascii_alphabetic());
-            if !looks_like_text {
-                continue;
-            }
-
-            if best.is_none_or(|(_, best_start)| start < best_start) {
-                best = Some((marker, start));
-            }
-            break;
-        }
+    if start_line == end_line {
+        let bounds = &lines[start_line];
+        return vec![CommentLine {
+            text: source[body_start..body_end].to_string(),
+            start: body_start,
+            line_start: bounds.start,
+            line_end: bounds.end,
+        }];
     }
 
-    best
+    let mut out = Vec::new();
+    for (line_number, bounds) in lines.iter().enumerate().take(end_line + 1).skip(start_line) {
+        let segment_start = if line_number == start_line {
+            body_start
+        } else {
+            bounds.start
+        };
+        let segment_end = if line_number == end_line {
+            body_end
+        } else {
+            bounds.text_end
+        };
+        out.push(CommentLine {
+            text: clean_content(&source[segment_start..segment_end]),
+            start: segment_start,
+            line_start: bounds.start,
+            line_end: bounds.end,
+        });
+    }
+    out
 }
 
-fn is_doc_comment(trimmed: &str) -> bool {
-    trimmed.starts_with("///")
-        || trimmed.starts_with("//!")
-        || trimmed.starts_with("/*!")
-        || trimmed.starts_with("*/")
-        || trimmed == "*"
-        || trimmed.starts_with("* ")
+fn trailing_whitespace(text: &str) -> &str {
+    let trimmed = text.trim_end_matches([' ', '\t']);
+    &text[trimmed.len()..]
 }
 
 fn next_rust_line<'a>(lines: &[&'a str], mut index: usize) -> Option<&'a str> {
@@ -233,111 +235,6 @@ fn is_block_directive(content: &str, directives: &Directives) -> bool {
     directives.matches_block(content)
 }
 
-fn clean_content(raw: &str) -> String {
-    raw.trim_end_matches(['\r']).trim_end().to_string()
-}
-
-fn parse_rust_line_doc(lines: &[&str], start: usize, marker: &str, skip: &[bool]) -> CommentBlock {
-    let first = lines[start];
-    let trimmed = first.trim_start_matches('\u{feff}').trim_start();
-    let leading_offset = first.len() - trimmed.len();
-    let indent = first[..leading_offset].to_string();
-    let mut contents = vec![clean_content(&trimmed[marker.len()..])];
-    let mut end = start;
-
-    while end + 1 < lines.len() && !skip[end + 1] {
-        let next = lines[end + 1].trim_start();
-        if !next.starts_with(marker) {
-            break;
-        }
-        contents.push(clean_content(&next[marker.len()..]));
-        end += 1;
-    }
-
-    CommentBlock {
-        kind: CommentKind::Note,
-        start,
-        end,
-        marker: marker.to_string(),
-        indent,
-        pre: String::new(),
-        close: None,
-        contents,
-    }
-}
-
-/// NOTE: unterminated block comments are skipped entirely, rewriting a partial
-/// comment would risk eating real code.
-fn parse_block_comment(
-    lines: &[&str],
-    start: usize,
-    marker: &str,
-    close_token: &str,
-) -> Option<CommentBlock> {
-    let first = lines[start];
-    let bom_len = first.len() - first.trim_start_matches('\u{feff}').len();
-    let indent_len = bom_len + (first[bom_len..].len() - first[bom_len..].trim_start().len());
-    let indent = first[..indent_len].to_string();
-    let body = &first[indent_len + marker.len()..];
-
-    let mut contents = Vec::new();
-
-    if let Some(index) = body.find(close_token) {
-        contents.push(body[..index].to_string());
-        let end = start;
-        let close = body[index..].trim_end_matches(['\r']).to_string();
-        return Some(CommentBlock {
-            kind: CommentKind::Note,
-            start,
-            end,
-            marker: marker.to_string(),
-            indent,
-            pre: String::new(),
-            close: Some(close),
-            contents,
-        });
-    }
-
-    contents.push(clean_content(body));
-    let mut index = start;
-    loop {
-        index += 1;
-        if index >= lines.len() {
-            return None;
-        }
-        let line = lines[index];
-        match line.find(close_token) {
-            Some(position) => {
-                contents.push(clean_content(&line[..position]));
-                let end = index;
-                let prefix = &line[..position];
-                let start = prefix
-                    .char_indices()
-                    .map(|(at, _)| at)
-                    .find(|&at| at >= indent_len)
-                    .unwrap_or(prefix.len());
-                let close = format!("{}{}", &prefix[start..], close_token);
-                return Some(CommentBlock {
-                    kind: CommentKind::Note,
-                    start,
-                    end,
-                    marker: marker.to_string(),
-                    indent,
-                    pre: String::new(),
-                    close: Some(close),
-                    contents,
-                });
-            }
-            None => contents.push(clean_content(line)),
-        }
-    }
-}
-
-#[cfg(test)]
-pub fn parse(source: &str, syntax: &Syntax) -> Vec<CommentBlock> {
-    parse_with_doc(source, syntax, false, &Directives::default())
-}
-
 pub fn parse_with_doc(
     source: &str,
     syntax: &Syntax,
@@ -349,188 +246,204 @@ pub fn parse_with_doc(
         DocPolicy::RustDoc { .. } => DocPolicy::rustdoc(plain_doc),
         DocPolicy::None => DocPolicy::none(),
     };
-    let lines: Vec<&str> = source.lines().collect();
-    let skip = super::strings::skip_lines(source, syntax);
+    let lines = source_lines(source);
+    let texts: Vec<&str> = lines.iter().map(|line| line.text(source)).collect();
+    let tokens = tokenize(source, syntax);
     let mut blocks = Vec::new();
     let mut index = 0;
 
-    while index < lines.len() {
-        let trimmed = lines[index].trim_start_matches('\u{feff}').trim_start();
+    while index < tokens.len() {
+        let token = &tokens[index];
+        let line_number = line_index(&lines, token.span.start);
+        let leading = is_leading(source, &lines[line_number], token.span.start);
 
-        if skip[index] {
-            index += 1;
-            continue;
-        }
+        if token.kind == TokenKind::Line {
+            let raw = &source[token.span.start..token.span.end];
+            let rust_doc_marker = ["///", "//!"]
+                .into_iter()
+                .find(|marker| raw.starts_with(marker));
 
-        if index == 0 && trimmed.starts_with("#!") {
-            index += 1;
-            continue;
-        }
-
-        if trimmed.starts_with(HTML_OPEN) && syntax.html {
-            if let Some(block) = parse_block_comment(&lines, index, HTML_OPEN, HTML_CLOSE) {
-                index = block.end + 1;
-                if !is_block_directive(&block.contents[0], directives) {
-                    blocks.push(block);
-                }
-                continue;
-            }
-            index += 1;
-            continue;
-        }
-
-        if trimmed.starts_with(BLOCK_OPEN) && syntax.block {
-            if trimmed.starts_with("/**") || trimmed.starts_with("/*!") {
-                match parse_block_comment(&lines, index, BLOCK_OPEN, BLOCK_CLOSE) {
-                    Some(block)
-                        if doc::is_documentation(
-                            &block.contents,
-                            next_rust_line(&lines, block.end + 1),
-                            if trimmed.starts_with("/**") {
-                                Marker::Plain
-                            } else {
-                                Marker::Bang
-                            },
-                            policy,
-                        ) =>
-                    {
-                        if matches!(policy, DocPolicy::RustDoc { .. }) {
-                            blocks.push(CommentBlock {
-                                kind: CommentKind::RustDoc,
-                                ..block
-                            });
-                        }
-                        index = block.end + 1;
+            if matches!(policy, DocPolicy::RustDoc { .. })
+                && leading
+                && let Some(marker) = rust_doc_marker
+            {
+                let mut last = index;
+                let mut end_line = line_number;
+                while last + 1 < tokens.len() {
+                    let next = &tokens[last + 1];
+                    if next.kind != TokenKind::Line {
+                        break;
                     }
-                    Some(block) => {
-                        index = block.end + 1;
-                        if !is_block_directive(&block.contents[0], directives) {
-                            blocks.push(block);
-                        }
+                    let next_line = line_index(&lines, next.span.start);
+                    if next_line != end_line + 1 {
+                        break;
                     }
-                    None => index = skip_block(&lines, index),
-                }
-                continue;
-            }
-            match parse_block_comment(&lines, index, BLOCK_OPEN, BLOCK_CLOSE) {
-                Some(block) => {
-                    index = block.end + 1;
-                    if !is_block_directive(&block.contents[0], directives) {
-                        blocks.push(block);
+                    if !is_leading(source, &lines[next_line], next.span.start) {
+                        break;
                     }
+                    let next_raw = &source[next.span.start..next.span.end];
+                    if !next_raw.starts_with(marker) {
+                        break;
+                    }
+                    last += 1;
+                    end_line = next_line;
                 }
-                None => index = skip_block(&lines, index),
-            }
-            continue;
-        }
 
-        if matches!(policy, DocPolicy::RustDoc { .. })
-            && (trimmed.starts_with("///") || trimmed.starts_with("//!"))
-        {
-            let marker = if trimmed.starts_with("///") {
-                "///"
-            } else {
-                "//!"
-            };
-            let mut block = parse_rust_line_doc(&lines, index, marker, &skip);
-            let next = next_rust_line(&lines, block.end + 1);
-            let is_doc = doc::is_documentation(
-                &block.contents,
-                next,
-                if marker == "///" {
+                let group = &tokens[index..=last];
+                let block_lines: Vec<CommentLine> = group
+                    .iter()
+                    .map(|item| line_content(source, &lines, item, marker.len()))
+                    .collect();
+                let contents: Vec<String> =
+                    block_lines.iter().map(|line| line.text.clone()).collect();
+                let doc_marker = if marker == "///" {
                     Marker::Plain
                 } else {
                     Marker::Bang
-                },
+                };
+                let is_doc = doc::is_documentation(
+                    &contents,
+                    next_rust_line(&texts, end_line + 1),
+                    doc_marker,
+                    policy,
+                );
+                blocks.push(CommentBlock {
+                    kind: if is_doc {
+                        CommentKind::RustDoc
+                    } else {
+                        CommentKind::Note
+                    },
+                    tokens: group.to_vec(),
+                    lines: block_lines,
+                    close: None,
+                    start_line: line_number,
+                });
+                index = last + 1;
+                continue;
+            }
+
+            if leading
+                && !matches!(policy, DocPolicy::RustDoc { .. })
+                && (raw.starts_with("///") || raw.starts_with("//!"))
+            {
+                index += 1;
+                continue;
+            }
+
+            let marker_len = token.open.len();
+            let first_line = line_content(source, &lines, token, marker_len);
+            if is_directive(&first_line.text, directives) {
+                index += 1;
+                continue;
+            }
+
+            let mut group_tokens = vec![token.clone()];
+            let mut group_lines = vec![first_line];
+            let mut last = index;
+            let mut end_line = line_number;
+
+            if leading {
+                while last + 1 < tokens.len() {
+                    let next = &tokens[last + 1];
+                    if next.kind != TokenKind::Line {
+                        break;
+                    }
+                    let next_line_number = line_index(&lines, next.span.start);
+                    if next_line_number != end_line + 1 {
+                        break;
+                    }
+                    if !is_leading(source, &lines[next_line_number], next.span.start) {
+                        break;
+                    }
+                    let next_line = line_content(source, &lines, next, next.open.len());
+                    if is_directive(&next_line.text, directives) {
+                        break;
+                    }
+                    last += 1;
+                    end_line = next_line_number;
+                    group_tokens.push(next.clone());
+                    group_lines.push(next_line);
+                }
+            }
+
+            blocks.push(CommentBlock {
+                kind: CommentKind::Note,
+                tokens: group_tokens,
+                lines: group_lines,
+                close: None,
+                start_line: line_number,
+            });
+            index = last + 1;
+            continue;
+        }
+
+        let Some(close) = token.close else {
+            index += 1;
+            continue;
+        };
+        let block_lines = block_content_lines(source, &lines, token, close);
+        let contents: Vec<String> = block_lines.iter().map(|line| line.text.clone()).collect();
+        let end_line = line_index(&lines, token.span.end.saturating_sub(1));
+        let close_start = token.span.end - close.len();
+        let closing_bounds = &lines[end_line];
+        let close_info = BlockClose {
+            start: close_start,
+            prefix: trailing_whitespace(&source[closing_bounds.start..close_start]).to_string(),
+        };
+
+        let raw = &source[token.span.start..];
+        let doc_marker = if leading && token.open == "/*" {
+            if raw.starts_with("/**") {
+                Some(Marker::Plain)
+            } else if raw.starts_with("/*!") {
+                Some(Marker::Bang)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        if let Some(marker) = doc_marker {
+            let is_doc = doc::is_documentation(
+                &contents,
+                next_rust_line(&texts, end_line + 1),
+                marker,
                 policy,
             );
             if is_doc {
-                block.kind = CommentKind::RustDoc;
-            }
-            index = block.end + 1;
-            blocks.push(block);
-            continue;
-        }
-
-        if !matches!(policy, DocPolicy::RustDoc { .. }) && is_doc_comment(trimmed) {
-            index += 1;
-            continue;
-        }
-
-        let leading = find_marker(trimmed, syntax.line);
-        let leading_offset = lines[index].len() - trimmed.len();
-
-        let (marker, marker_start, indent, pre) = if let Some(marker) = leading {
-            (
-                marker,
-                leading_offset,
-                lines[index][..leading_offset].to_string(),
-                String::new(),
-            )
-        } else {
-            let Some((marker, start)) = find_trailing_marker(trimmed, syntax.line) else {
+                if matches!(policy, DocPolicy::RustDoc { .. }) {
+                    blocks.push(CommentBlock {
+                        kind: CommentKind::RustDoc,
+                        tokens: vec![token.clone()],
+                        lines: block_lines,
+                        close: Some(close_info),
+                        start_line: line_number,
+                    });
+                }
                 index += 1;
                 continue;
-            };
-            let absolute = leading_offset + start;
-            (
-                marker,
-                absolute,
-                lines[index][..absolute].to_string(),
-                lines[index][absolute..absolute + marker.len()].to_string(),
-            )
-        };
-
-        let rest = &lines[index][marker_start + marker.len()..];
-        if is_directive(rest, directives) {
-            index += 1;
-            continue;
+            }
         }
 
-        let mut contents = vec![clean_content(rest)];
-        let mut end = index;
-        while pre.is_empty() && end + 1 < lines.len() {
-            if skip[end + 1] {
-                break;
-            }
-            let next = lines[end + 1].trim_start();
-            let Some(next_marker) = find_marker(next, syntax.line) else {
-                break;
-            };
-            let next_rest = &next[next_marker.len()..];
-            if is_directive(next_rest, directives) {
-                break;
-            }
-            end += 1;
-            contents.push(clean_content(next_rest));
+        if !is_block_directive(&block_lines[0].text, directives) {
+            blocks.push(CommentBlock {
+                kind: CommentKind::Note,
+                tokens: vec![token.clone()],
+                lines: block_lines,
+                close: Some(close_info),
+                start_line: line_number,
+            });
         }
-
-        blocks.push(CommentBlock {
-            kind: CommentKind::Note,
-            start: index,
-            end,
-            marker: marker.to_string(),
-            indent,
-            pre,
-            close: None,
-            contents,
-        });
-
-        index = end + 1;
+        index += 1;
     }
 
     blocks
 }
 
-fn skip_block(lines: &[&str], start: usize) -> usize {
-    let mut index = start;
-    while index < lines.len() {
-        if lines[index].contains(BLOCK_CLOSE) {
-            return index + 1;
-        }
-        index += 1;
-    }
-    lines.len()
+#[cfg(test)]
+pub fn parse(source: &str, syntax: &Syntax) -> Vec<CommentBlock> {
+    parse_with_doc(source, syntax, false, &Directives::default())
 }
 
 #[cfg(test)]
@@ -541,8 +454,7 @@ mod tests {
         Syntax {
             language: Language::JsTs,
             line: SLASH,
-            block: true,
-            html: false,
+            blocks: C_BLOCKS,
             doc: DocPolicy::none(),
             strings: StringStyle::default(),
         }
@@ -552,8 +464,7 @@ mod tests {
         Syntax {
             language: Language::Python,
             line: HASH,
-            block: false,
-            html: false,
+            blocks: NO_BLOCKS,
             doc: DocPolicy::none(),
             strings: StringStyle::default(),
         }
@@ -563,8 +474,7 @@ mod tests {
         Syntax {
             language: Language::Markup,
             line: SLASH,
-            block: true,
-            html: true,
+            blocks: C_HTML_BLOCKS,
             doc: DocPolicy::none(),
             strings: StringStyle::default(),
         }
@@ -574,8 +484,7 @@ mod tests {
         Syntax {
             language: Language::JsTs,
             line: SLASH,
-            block: true,
-            html: false,
+            blocks: C_BLOCKS,
             doc: DocPolicy::jsdoc(false),
             strings: StringStyle::default(),
         }
@@ -585,14 +494,18 @@ mod tests {
         syntax_for(Language::Rust)
     }
 
+    fn contents(block: &CommentBlock) -> Vec<String> {
+        block.lines.iter().map(|line| line.text.clone()).collect()
+    }
+
     #[test]
     fn groups_consecutive_lines() {
         let source = "// a\n// b\nlet x = 1;\n";
         let blocks = parse(source, &slash());
         assert_eq!(blocks.len(), 1);
-        assert_eq!(blocks[0].contents, vec![" a", " b"]);
-        assert_eq!(blocks[0].start, 0);
-        assert_eq!(blocks[0].end, 1);
+        assert_eq!(contents(&blocks[0]), vec![" a", " b"]);
+        assert_eq!(blocks[0].start_line, 0);
+        assert_eq!(blocks[0].tokens.len(), 2);
     }
 
     #[test]
@@ -600,7 +513,7 @@ mod tests {
         let source = "/// doc\n//! module\n// real\n";
         let blocks = parse(source, &slash());
         assert_eq!(blocks.len(), 1);
-        assert_eq!(blocks[0].contents, vec![" real"]);
+        assert_eq!(contents(&blocks[0]), vec![" real"]);
     }
 
     #[test]
@@ -608,7 +521,7 @@ mod tests {
         let source = "// eslint-disable-next-line\n// prettier-ignore\n// go:generate x\n// nolint: all\n// real\n";
         let blocks = parse(source, &slash());
         assert_eq!(blocks.len(), 1);
-        assert_eq!(blocks[0].contents, vec![" real"]);
+        assert_eq!(contents(&blocks[0]), vec![" real"]);
     }
 
     #[test]
@@ -616,7 +529,7 @@ mod tests {
         let source = "// @vitest-environment node\n// noqa: E501\n// node:coverage disable\n// swiftlint:disable all\n// real\nlet x = 1;\n";
         let blocks = parse(source, &script());
         assert_eq!(blocks.len(), 1);
-        assert_eq!(blocks[0].contents, vec![" real"]);
+        assert_eq!(contents(&blocks[0]), vec![" real"]);
     }
 
     #[test]
@@ -624,7 +537,7 @@ mod tests {
         let source = "// CHECKSTYLE:OFF\n// NOPMD\n// real\n";
         let blocks = parse(source, &slash());
         assert_eq!(blocks.len(), 1);
-        assert_eq!(blocks[0].contents, vec![" real"]);
+        assert_eq!(contents(&blocks[0]), vec![" real"]);
     }
 
     #[test]
@@ -634,7 +547,7 @@ mod tests {
         directives.extend(vec!["team-lint:".to_string()]);
         let blocks = parse_with_doc(source, &slash(), false, &directives);
         assert_eq!(blocks.len(), 1);
-        assert_eq!(blocks[0].contents, vec![" real"]);
+        assert_eq!(contents(&blocks[0]), vec![" real"]);
     }
 
     #[test]
@@ -642,7 +555,9 @@ mod tests {
         let source = "let x = 1; // NOTE: keep\n";
         let blocks = parse(source, &slash());
         assert_eq!(blocks.len(), 1);
-        assert_eq!(blocks[0].render(), vec!["let x = 1; // NOTE: keep"]);
+        let token = &blocks[0].tokens[0];
+        assert_eq!(&source[token.span.start..token.span.end], "// NOTE: keep");
+        assert_eq!(blocks[0].lines[0].line_start, 0);
     }
 
     #[test]
@@ -650,7 +565,7 @@ mod tests {
         let source = "#!/usr/bin/env python\n# NOTE: run\n# code\n";
         let blocks = parse(source, &hash());
         assert_eq!(blocks.len(), 1);
-        assert_eq!(blocks[0].contents, vec![" NOTE: run", " code"]);
+        assert_eq!(contents(&blocks[0]), vec![" NOTE: run", " code"]);
     }
 
     #[test]
@@ -658,7 +573,7 @@ mod tests {
         let source = "\u{feff}// NOTE: keep\nlet x = 1;\n";
         let blocks = parse(source, &slash());
         assert_eq!(blocks.len(), 1);
-        assert_eq!(blocks[0].contents, vec![" NOTE: keep"]);
+        assert_eq!(contents(&blocks[0]), vec![" NOTE: keep"]);
     }
 
     #[test]
@@ -666,7 +581,7 @@ mod tests {
         let source = "\u{feff}/** to-do: fix */\nlet x = 1;\n";
         let blocks = parse(source, &script());
         assert_eq!(blocks.len(), 1);
-        assert_eq!(blocks[0].contents, vec!["* to-do: fix "]);
+        assert_eq!(contents(&blocks[0]), vec!["* to-do: fix "]);
     }
 
     #[test]
@@ -676,7 +591,7 @@ mod tests {
             let source = format!("{} NOTE: x\n", syntax.line[0]);
             let blocks = parse(&source, &syntax);
             assert_eq!(blocks.len(), 1, "{extension}");
-            assert_eq!(blocks[0].contents, vec![" NOTE: x"], "{extension}");
+            assert_eq!(contents(&blocks[0]), vec![" NOTE: x"], "{extension}");
         }
     }
 
@@ -690,7 +605,7 @@ mod tests {
             let source = "const s = `\n// NOTE: inside\n`;\n// NOTE: outside\n";
             let blocks = parse(source, &syntax);
             assert_eq!(blocks.len(), 1, "{extension}");
-            assert_eq!(blocks[0].contents, vec![" NOTE: outside"], "{extension}");
+            assert_eq!(contents(&blocks[0]), vec![" NOTE: outside"], "{extension}");
         }
     }
 
@@ -704,7 +619,7 @@ mod tests {
             let source = "const s = `\n// NOTE: inside\n`;\n// NOTE: outside\n";
             let blocks = parse(source, &syntax);
             assert_eq!(blocks.len(), 1, "{extension}");
-            assert_eq!(blocks[0].contents, vec![" NOTE: outside"], "{extension}");
+            assert_eq!(contents(&blocks[0]), vec![" NOTE: outside"], "{extension}");
             assert!(
                 parse("/** @param x */\nlet a = 1;\n", &syntax).is_empty(),
                 "{extension}"
@@ -717,8 +632,9 @@ mod tests {
         let source = "/* junk */\n.a {}\n";
         let blocks = parse(source, &slash());
         assert_eq!(blocks.len(), 1);
-        assert_eq!(blocks[0].contents, vec![" junk "]);
-        assert_eq!(blocks[0].render(), vec!["/* junk */"]);
+        assert_eq!(contents(&blocks[0]), vec![" junk "]);
+        let token = &blocks[0].tokens[0];
+        assert_eq!(&source[token.span.start..token.span.end], "/* junk */");
     }
 
     #[test]
@@ -726,10 +642,10 @@ mod tests {
         let source = "/*\n * one\n * two\n */\n.b {}\n";
         let blocks = parse(source, &slash());
         assert_eq!(blocks.len(), 1);
-        assert_eq!(blocks[0].start, 0);
-        assert_eq!(blocks[0].end, 3);
-        assert_eq!(blocks[0].render().len(), 4);
-        assert!(blocks[0].render().last().unwrap().ends_with("*/"));
+        assert_eq!(blocks[0].start_line, 0);
+        assert_eq!(blocks[0].lines.len(), 4);
+        let token = &blocks[0].tokens[0];
+        assert!(source[token.span.start..token.span.end].ends_with("*/"));
     }
 
     #[test]
@@ -737,8 +653,10 @@ mod tests {
         let source = "  /*\n ы*/";
         let blocks = parse(source, &slash());
         assert_eq!(blocks.len(), 1);
-        assert_eq!(blocks[0].end, 1);
-        assert_eq!(blocks[0].close.as_deref(), Some("*/"));
+        assert_eq!(blocks[0].lines.len(), 2);
+        let close = blocks[0].close.as_ref().unwrap();
+        let close_len = blocks[0].tokens[0].close.unwrap().len();
+        assert_eq!(&source[close.start..close.start + close_len], "*/");
     }
 
     #[test]
@@ -770,12 +688,19 @@ mod tests {
     }
 
     #[test]
+    fn jsdoc_with_linkplain_is_skipped() {
+        let source = "/** See {@linkplain Foo}. */\nexport function f() {}\n";
+        let blocks = parse(source, &script());
+        assert!(blocks.is_empty());
+    }
+
+    #[test]
     fn prose_jsdoc_is_collected() {
         let source = "/**\n * Formats a date.\n */\nlet x = 1;\n";
         let blocks = parse(source, &script());
         assert_eq!(blocks.len(), 1);
-        assert_eq!(blocks[0].render()[0], "/**");
-        assert!(blocks[0].render().last().unwrap().ends_with("*/"));
+        assert_eq!(blocks[0].start_line, 0);
+        assert_eq!(blocks[0].lines.len(), 3);
     }
 
     #[test]
@@ -783,8 +708,12 @@ mod tests {
         let source = "/** to-do: fix it */\nlet x = 1;\n";
         let blocks = parse(source, &script());
         assert_eq!(blocks.len(), 1);
-        assert_eq!(blocks[0].contents, vec!["* to-do: fix it "]);
-        assert_eq!(blocks[0].render(), vec!["/** to-do: fix it */"]);
+        assert_eq!(contents(&blocks[0]), vec!["* to-do: fix it "]);
+        let token = &blocks[0].tokens[0];
+        assert_eq!(
+            &source[token.span.start..token.span.end],
+            "/** to-do: fix it */"
+        );
     }
 
     #[test]
@@ -820,8 +749,10 @@ mod tests {
         let source = "<!-- old markup\n<p>x</p>\n-->\n<p>keep</p>\n";
         let blocks = parse(source, &markup());
         assert_eq!(blocks.len(), 1);
-        assert_eq!(blocks[0].render()[0], "<!-- old markup");
-        assert_eq!(blocks[0].render().last().unwrap().trim_end(), "-->");
+        assert_eq!(blocks[0].start_line, 0);
+        assert_eq!(blocks[0].lines.len(), 3);
+        let token = &blocks[0].tokens[0];
+        assert!(source[token.span.start..token.span.end].ends_with("-->"));
     }
 
     #[test]
@@ -881,7 +812,7 @@ mod tests {
         let source = "/** @description Text. */\n\nlet x = 1;\n";
         let blocks = parse(source, &script());
         assert_eq!(blocks.len(), 1);
-        assert_eq!(blocks[0].contents, vec!["* @description Text. "]);
+        assert_eq!(contents(&blocks[0]), vec!["* @description Text. "]);
     }
 
     #[test]
@@ -904,8 +835,8 @@ mod tests {
         let blocks = parse(source, &rust());
         assert_eq!(blocks.len(), 1);
         assert_eq!(blocks[0].kind, CommentKind::RustDoc);
-        assert_eq!(blocks[0].start, 0);
-        assert_eq!(blocks[0].end, 3);
+        assert_eq!(blocks[0].start_line, 0);
+        assert_eq!(blocks[0].lines.len(), 4);
     }
 
     #[test]
@@ -914,7 +845,7 @@ mod tests {
         let blocks = parse(source, &rust());
         assert_eq!(blocks.len(), 1);
         assert_eq!(blocks[0].kind, CommentKind::Note);
-        assert_eq!(blocks[0].contents, vec![" note"]);
+        assert_eq!(contents(&blocks[0]), vec![" note"]);
     }
 
     #[test]
@@ -923,7 +854,7 @@ mod tests {
         let blocks = parse(source, &rust());
         assert_eq!(blocks.len(), 1);
         assert_eq!(blocks[0].kind, CommentKind::Note);
-        assert_eq!(blocks[0].contents, vec![" note"]);
+        assert_eq!(contents(&blocks[0]), vec![" note"]);
     }
 
     #[test]
