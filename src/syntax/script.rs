@@ -1,48 +1,33 @@
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::ops::Range;
 use std::path::Path;
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    ArrayExpression, ArrowFunctionExpression, BindingPattern, CallExpression, Class, Decorator,
-    Function, ImportDeclaration, JSXAttribute, NewExpression, StaticMemberExpression,
-    TSEnumDeclaration, TSInterfaceDeclaration, TSTypeAliasDeclaration, VariableDeclarator,
+    ArrayExpression, ArrowFunctionExpression, AssignmentTargetPropertyIdentifier,
+    BindingIdentifier, BindingPattern, BindingProperty, CallExpression, Class, Decorator,
+    ExportSpecifier, Function, IdentifierName, IdentifierReference, ImportDeclaration,
+    ImportSpecifier, JSXAttribute, LabelIdentifier, NewExpression, ObjectProperty,
+    StaticMemberExpression, TSEnumDeclaration, TSInterfaceDeclaration, TSTypeAliasDeclaration,
+    VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::config::TokensParserConfig;
-use oxc_parser::{ParseOptions, Source};
+use oxc_parser::{Kind, ParseOptions, Source};
 use oxc_span::{GetSpan, SourceType};
 use oxc_syntax::scope::ScopeFlags;
 
-use super::{Construct, ConstructKind, SyntaxModel};
+use super::{NodeKind, SourceToken, SyntaxModel, SyntaxNode};
 
 struct Collector<'a> {
     source: &'a str,
-    constructs: Vec<Construct>,
-    scope: Vec<String>,
-    owners: Vec<String>,
-    counts: BTreeMap<String, usize>,
+    nodes: Vec<SyntaxNode>,
+    roles: Vec<Range<usize>>,
+    callees: Vec<Range<usize>>,
     parent: Option<usize>,
 }
 
 impl<'a> Collector<'a> {
-    fn text(&self, span: oxc_span::Span) -> String {
-        normalize(&self.source[span.start as usize..span.end as usize])
-    }
-
-    fn scope_path(&self) -> String {
-        self.scope.join("::")
-    }
-
-    fn next_key(&mut self, base: String) -> String {
-        let count = self.counts.entry(base.clone()).or_default();
-        *count += 1;
-        format!("{base}#{count}")
-    }
-
-    fn current_owner(&self) -> String {
-        self.owners.last().cloned().unwrap_or_default()
-    }
-
     fn enter(&mut self, parent: Option<usize>) -> Option<usize> {
         std::mem::replace(&mut self.parent, parent)
     }
@@ -51,33 +36,41 @@ impl<'a> Collector<'a> {
         self.parent = previous;
     }
 
-    fn push(
+    fn push(&mut self, kind: NodeKind, span: oxc_span::Span) -> Option<usize> {
+        self.push_anchored(kind, span, None)
+    }
+
+    fn push_anchored(
         &mut self,
-        kind: ConstructKind,
+        kind: NodeKind,
         span: oxc_span::Span,
-        key: Option<String>,
+        anchor: Option<oxc_span::Span>,
     ) -> Option<usize> {
         if span.start >= span.end {
             return None;
         }
-        let index = self.constructs.len();
-        self.constructs.push(Construct {
+        let index = self.nodes.len();
+        self.nodes.push(SyntaxNode {
             kind,
             span: span.start as usize..span.end as usize,
-            key,
             parent: self.parent,
+            anchor: anchor.map(|range| range.start as usize..range.end as usize),
         });
         Some(index)
     }
 
-    fn add_unconditional(&mut self, kind: ConstructKind, start: u32, end: u32) {
-        let span = oxc_span::Span::new(start, end);
-        self.push(kind, span, None);
+    fn add(&mut self, kind: NodeKind, start: u32, end: u32) {
+        self.push(kind, oxc_span::Span::new(start, end));
     }
 
-    fn add_keyed(&mut self, kind: ConstructKind, start: u32, end: u32, key: String) {
-        let span = oxc_span::Span::new(start, end);
-        self.push(kind, span, Some(key));
+    fn add_anchored(&mut self, kind: NodeKind, start: u32, end: u32, anchor: oxc_span::Span) {
+        self.push_anchored(kind, oxc_span::Span::new(start, end), Some(anchor));
+    }
+
+    fn add_role(&mut self, span: oxc_span::Span) {
+        if span.start < span.end {
+            self.roles.push(span.start as usize..span.end as usize);
+        }
     }
 
     fn arguments_span(&self, search_start: u32, end: u32) -> Option<(u32, u32)> {
@@ -90,79 +83,90 @@ impl<'a> Collector<'a> {
 
     fn add_function(
         &mut self,
-        name: String,
         function_span: oxc_span::Span,
         signature_start: u32,
         signature_end: u32,
     ) -> Option<usize> {
-        let key = self.next_key(format!("sig:{}:{}", self.scope_path(), name));
-        let container = self.push(ConstructKind::Function, function_span, Some(key.clone()));
+        let container = self.push(NodeKind::Function, function_span);
         let previous = self.enter(container);
-        self.add_keyed(
-            ConstructKind::Signature,
-            signature_start,
-            signature_end,
-            key,
-        );
-        self.scope.push(format!("fn:{name}"));
+        self.add(NodeKind::Signature, signature_start, signature_end);
         previous
     }
 }
 
-fn normalize(text: &str) -> String {
-    text.chars().filter(|ch| !ch.is_whitespace()).collect()
-}
-
-fn binding_name(pattern: &BindingPattern) -> String {
-    match pattern {
-        BindingPattern::BindingIdentifier(identifier) => identifier.name.to_string(),
-        _ => "pattern".to_string(),
-    }
-}
-
 impl<'a> Visit<'a> for Collector<'a> {
+    fn visit_binding_identifier(&mut self, it: &BindingIdentifier<'a>) {
+        self.add_role(it.span);
+    }
+
+    fn visit_identifier_reference(&mut self, it: &IdentifierReference<'a>) {
+        self.add_role(it.span);
+    }
+
+    fn visit_identifier_name(&mut self, _it: &IdentifierName<'a>) {}
+
+    fn visit_label_identifier(&mut self, _it: &LabelIdentifier<'a>) {}
+
+    fn visit_import_specifier(&mut self, _it: &ImportSpecifier<'a>) {}
+
+    fn visit_export_specifier(&mut self, _it: &ExportSpecifier<'a>) {}
+
+    fn visit_object_property(&mut self, it: &ObjectProperty<'a>) {
+        if it.shorthand {
+            return;
+        }
+        walk::walk_object_property(self, it);
+    }
+
+    fn visit_binding_property(&mut self, it: &BindingProperty<'a>) {
+        if it.shorthand {
+            return;
+        }
+        walk::walk_binding_property(self, it);
+    }
+
+    fn visit_assignment_target_property_identifier(
+        &mut self,
+        _it: &AssignmentTargetPropertyIdentifier<'a>,
+    ) {
+    }
+
     fn visit_decorator(&mut self, it: &Decorator<'a>) {
         if self.parent.is_some() {
-            self.add_unconditional(ConstructKind::Attribute, it.span.start, it.span.end);
+            self.add(NodeKind::Attribute, it.span.start, it.span.end);
         }
         walk::walk_decorator(self, it);
     }
 
     fn visit_jsx_attribute(&mut self, it: &JSXAttribute<'a>) {
         if self.parent.is_some() {
-            self.add_unconditional(ConstructKind::Attribute, it.span.start, it.span.end);
+            self.add(NodeKind::Attribute, it.span.start, it.span.end);
         }
         walk::walk_jsx_attribute(self, it);
     }
 
     fn visit_import_declaration(&mut self, it: &ImportDeclaration<'a>) {
-        self.add_unconditional(ConstructKind::Import, it.span.start, it.span.end);
+        self.add(NodeKind::Import, it.span.start, it.span.end);
         walk::walk_import_declaration(self, it);
     }
 
     fn visit_ts_interface_declaration(&mut self, it: &TSInterfaceDeclaration<'a>) {
-        self.add_unconditional(ConstructKind::Declaration, it.span.start, it.span.end);
+        self.add(NodeKind::Declaration, it.span.start, it.span.end);
         walk::walk_ts_interface_declaration(self, it);
     }
 
     fn visit_ts_type_alias_declaration(&mut self, it: &TSTypeAliasDeclaration<'a>) {
-        self.add_unconditional(ConstructKind::Declaration, it.span.start, it.span.end);
+        self.add(NodeKind::Declaration, it.span.start, it.span.end);
         walk::walk_ts_type_alias_declaration(self, it);
     }
 
     fn visit_ts_enum_declaration(&mut self, it: &TSEnumDeclaration<'a>) {
-        self.add_unconditional(ConstructKind::Declaration, it.span.start, it.span.end);
+        self.add(NodeKind::Declaration, it.span.start, it.span.end);
         walk::walk_ts_enum_declaration(self, it);
     }
 
     fn visit_class(&mut self, it: &Class<'a>) {
-        let name = it
-            .id
-            .as_ref()
-            .map(|id| id.name.to_string())
-            .unwrap_or_else(|| format!("class:{}", it.span.start));
-        let key = self.next_key(format!("class:{}:{}", self.scope_path(), name));
-        let container = self.push(ConstructKind::Class, it.span, Some(key));
+        let container = self.push(NodeKind::Class, it.span);
         let previous = self.enter(container);
         walk::walk_class(self, it);
         self.leave(previous);
@@ -172,55 +176,34 @@ impl<'a> Visit<'a> for Collector<'a> {
         match &it.id {
             BindingPattern::ObjectPattern(_) | BindingPattern::ArrayPattern(_) => {
                 let span = it.id.span();
-                let key = self.next_key(format!("destructuring:{}", self.scope_path()));
-                self.add_keyed(ConstructKind::Destructuring, span.start, span.end, key);
+                self.add(NodeKind::Destructuring, span.start, span.end);
                 walk::walk_variable_declarator(self, it);
             }
             _ => {
-                let owner = binding_name(&it.id);
-                let key = self.next_key(format!("var:{}:{}", self.scope_path(), owner));
-                let container = self.push(ConstructKind::Statement, it.span, Some(key));
+                let anchor = Some(it.id.span());
+                let container = self.push_anchored(NodeKind::Statement, it.span, anchor);
                 let previous = self.enter(container);
-                self.owners.push(owner);
                 walk::walk_variable_declarator(self, it);
-                self.owners.pop();
                 self.leave(previous);
             }
         }
     }
 
     fn visit_function(&mut self, it: &Function<'a>, flags: ScopeFlags) {
-        let name = it
-            .id
-            .as_ref()
-            .map(|id| id.name.to_string())
-            .or_else(|| {
-                let owner = self.current_owner();
-                (!owner.is_empty()).then_some(owner)
-            })
-            .unwrap_or_else(|| format!("{}{}", self.scope_path(), it.span.start));
         let signature_end = it
             .body
             .as_ref()
             .map(|body| body.span.start)
             .unwrap_or(it.span.end);
-        let previous = self.add_function(name.clone(), it.span, it.span.start, signature_end);
+        let previous = self.add_function(it.span, it.span.start, signature_end);
         walk::walk_function(self, it, flags);
-        self.scope.pop();
         self.leave(previous);
     }
 
     fn visit_arrow_function_expression(&mut self, it: &ArrowFunctionExpression<'a>) {
-        let owner = self.current_owner();
-        let name = if owner.is_empty() {
-            format!("{}{}", self.scope_path(), it.span.start)
-        } else {
-            owner
-        };
         let body_start = it.body.span().start;
-        let previous = self.add_function(name.clone(), it.span, it.span.start, body_start);
+        let previous = self.add_function(it.span, it.span.start, body_start);
         walk::walk_arrow_function_expression(self, it);
-        self.scope.pop();
         self.leave(previous);
     }
 
@@ -230,16 +213,13 @@ impl<'a> Visit<'a> for Collector<'a> {
             .as_ref()
             .map(|arguments| arguments.span.end)
             .unwrap_or_else(|| it.callee.span().end);
+        let callee = it.callee.span();
+        self.callees
+            .push(callee.start as usize..callee.end as usize);
         if let Some((start, end)) = self.arguments_span(search_start, it.span.end) {
-            let callee = self.text(it.callee.span());
-            let key = self.next_key(format!("call:{}:{}", self.scope_path(), callee));
-            self.add_keyed(ConstructKind::CallArguments, start, end, key);
-            self.scope.push(format!("call:{callee}"));
-            walk::walk_call_expression(self, it);
-            self.scope.pop();
-        } else {
-            walk::walk_call_expression(self, it);
+            self.add_anchored(NodeKind::CallArguments, start, end, callee);
         }
+        walk::walk_call_expression(self, it);
     }
 
     fn visit_new_expression(&mut self, it: &NewExpression<'a>) {
@@ -248,30 +228,18 @@ impl<'a> Visit<'a> for Collector<'a> {
             .as_ref()
             .map(|arguments| arguments.span.end)
             .unwrap_or_else(|| it.callee.span().end);
+        let callee = it.callee.span();
+        self.callees
+            .push(callee.start as usize..callee.end as usize);
         if let Some((start, end)) = self.arguments_span(search_start, it.span.end) {
-            let callee = self.text(it.callee.span());
-            let key = self.next_key(format!("new:{}:{}", self.scope_path(), callee));
-            self.add_keyed(ConstructKind::CallArguments, start, end, key);
-            self.scope.push(format!("new:{callee}"));
-            walk::walk_new_expression(self, it);
-            self.scope.pop();
-        } else {
-            walk::walk_new_expression(self, it);
+            self.add_anchored(NodeKind::CallArguments, start, end, callee);
         }
+        walk::walk_new_expression(self, it);
     }
 
     fn visit_array_expression(&mut self, it: &ArrayExpression<'a>) {
-        let owner = self.current_owner();
-        let key = self.next_key(format!("array:{}:{}", self.scope_path(), owner));
-        self.add_keyed(
-            ConstructKind::ArrayElements,
-            it.span.start,
-            it.span.end,
-            key,
-        );
-        self.scope.push("array".to_string());
+        self.add(NodeKind::ArrayElements, it.span.start, it.span.end);
         walk::walk_array_expression(self, it);
-        self.scope.pop();
     }
 
     fn visit_static_member_expression(&mut self, it: &StaticMemberExpression<'a>) {
@@ -283,11 +251,8 @@ impl<'a> Visit<'a> for Collector<'a> {
             .rposition(|byte| *byte == b'.')
             .map(|offset| object_end + offset)
             .unwrap_or(property_start);
-        self.add_unconditional(
-            ConstructKind::MemberAccess,
-            start as u32,
-            it.property.span.end,
-        );
+        self.add(NodeKind::MemberAccess, start as u32, it.property.span.end);
+        self.add_role(it.property.span);
         walk::walk_static_member_expression(self, it);
     }
 }
@@ -308,12 +273,38 @@ pub fn parse(source: &str, file: &str) -> Option<SyntaxModel> {
     }
     let mut collector = Collector {
         source,
-        constructs: Vec::new(),
-        scope: Vec::new(),
-        owners: Vec::new(),
-        counts: BTreeMap::new(),
+        nodes: Vec::new(),
+        roles: Vec::new(),
+        callees: Vec::new(),
         parent: None,
     };
     collector.visit_program(&result.program);
-    Some(SyntaxModel::new(collector.constructs))
+    let roles: BTreeSet<(usize, usize)> = collector
+        .roles
+        .into_iter()
+        .map(|range| (range.start, range.end))
+        .collect();
+    let mut tokens = Vec::new();
+    for token in &result.tokens {
+        let kind = token.kind();
+        if kind.is_eof() || matches!(kind, Kind::Skip | Kind::HashbangComment) {
+            continue;
+        }
+        let range = token.start() as usize..token.end() as usize;
+        let text = source
+            .get(range.clone())
+            .map(str::to_string)
+            .unwrap_or_default();
+        let callee = collector
+            .callees
+            .iter()
+            .any(|callee| callee.start <= range.start && range.end <= callee.end);
+        tokens.push(SourceToken {
+            renameable: roles.contains(&(range.start, range.end)),
+            callee,
+            span: range,
+            text,
+        });
+    }
+    Some(SyntaxModel::new(collector.nodes, tokens))
 }

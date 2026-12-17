@@ -79,19 +79,24 @@ For Rust, TypeScript, JavaScript and JSX files it parses syntax trees and stages
 changes inside mechanical constructs: call arguments, field path replacements,
 imports, declarations with their attributes, existing function attributes,
 struct/enum/interface fields, enum variants, type aliases, array elements,
-existing destructuring bindings and existing function signatures. A field path
-replacement such as `entity.field1` -> `entity.field2.field1` is staged anywhere
-in code: review logic and control flow, not the field passed to a call. Type
-checks and tests catch a wrong field.
+existing destructuring bindings, existing function signatures and identifier
+renames. A field path replacement such as `entity.field1` ->
+`entity.field2.field1` is staged anywhere in code: review logic and control
+flow, not the field passed to a call. Type checks and tests catch a wrong field.
+
+An identifier rename is staged when the old and new names map one-to-one, every
+new name is absent from the old file, and every occurrence in the changed region
+is updated. Locals, parameters, functions, types and fields are covered.
 
 A single inserted empty line is staged. Empty lines around unscoped changes and
 attributes of a new function stay unstaged with their owner. New statements, new
 destructuring declarations and their initializers, blocks, conditions,
 operators, literals, unparsed macro bodies and deleted statements stay unstaged
-for review. Macro arguments that parse as expressions are analyzed like ordinary
-code. Files that do not parse and Svelte, HTML and CSS files fall back to line
-heuristics. Other files, including README and ordinary text files, stay unstaged
-for review.
+for review. Renames to an existing name, shorthand fields, labels, keys and
+edits to string or comment text stay unstaged. Macro arguments that parse as
+expressions are analyzed like ordinary code. Files that do not parse and Svelte,
+HTML and CSS files fall back to line heuristics. Other files, including README
+and ordinary text files, stay unstaged for review.
 
 ## Add your own hook
 

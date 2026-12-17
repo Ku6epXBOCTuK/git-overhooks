@@ -1,7 +1,10 @@
 use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
-use crate::syntax::{CellKind, Construct, ConstructKind, FileSyntax, SourceAnalysis, SyntaxLine};
+use crate::syntax::{
+    CellKind, FileSyntax, NodeKind, SourceAnalysis, SourceToken, SyntaxDiff, SyntaxLine, SyntaxNode,
+};
 
 use super::diff::Group;
 
@@ -15,6 +18,7 @@ pub enum ChangeKind {
     CallArguments,
     ArrayElements,
     MemberAccess,
+    Rename,
     BlankLine,
     Line,
 }
@@ -30,25 +34,25 @@ impl ChangeKind {
             Self::CallArguments => "call arguments",
             Self::ArrayElements => "array elements",
             Self::MemberAccess => "member access",
+            Self::Rename => "rename",
             Self::BlankLine => "blank line",
             Self::Line => "line",
         }
     }
 
-    fn from_construct(kind: ConstructKind) -> Self {
+    fn from_node(kind: NodeKind) -> Self {
         match kind {
-            ConstructKind::Declaration => Self::Declaration,
-            ConstructKind::Import => Self::Import,
-            ConstructKind::Signature => Self::Signature,
-            ConstructKind::Attribute => Self::Attribute,
-            ConstructKind::Destructuring => Self::Destructuring,
-            ConstructKind::CallArguments => Self::CallArguments,
-            ConstructKind::ArrayElements => Self::ArrayElements,
-            ConstructKind::MemberAccess => Self::MemberAccess,
-            ConstructKind::MacroBody
-            | ConstructKind::Function
-            | ConstructKind::Statement
-            | ConstructKind::Class => Self::Declaration,
+            NodeKind::Declaration => Self::Declaration,
+            NodeKind::Import => Self::Import,
+            NodeKind::Signature => Self::Signature,
+            NodeKind::Attribute => Self::Attribute,
+            NodeKind::Destructuring => Self::Destructuring,
+            NodeKind::CallArguments => Self::CallArguments,
+            NodeKind::ArrayElements => Self::ArrayElements,
+            NodeKind::MemberAccess => Self::MemberAccess,
+            NodeKind::MacroBody | NodeKind::Function | NodeKind::Statement | NodeKind::Class => {
+                Self::Declaration
+            }
         }
     }
 }
@@ -138,10 +142,8 @@ pub(super) fn classify_group(
     new_source: &str,
     analysis: &SourceAnalysis,
 ) -> Vec<Change> {
-    let (old_constructs, new_constructs) = match analysis {
-        SourceAnalysis::Parsed { old, new } => {
-            (old.constructs().to_vec(), new.constructs().to_vec())
-        }
+    let diff = match analysis {
+        SourceAnalysis::Parsed { diff } => diff,
         SourceAnalysis::Fallback { old, new } => {
             return classify_fallback_group(group, old_source, new_source, old, new);
         }
@@ -149,81 +151,70 @@ pub(super) fn classify_group(
             return classify_fallback_group(group, old_source, new_source, old.file(), new.file());
         }
     };
+    let old_nodes = diff.old_model().nodes();
+    let new_nodes = diff.new_model().nodes();
     let old_lines = LineRanges::new(old_source);
     let new_lines = LineRanges::new(new_source);
     let old_context = old_lines.context(old_source, group.old_start, group.removed.len());
     let new_context = new_lines.context(new_source, group.new_start, group.added.len());
 
-    let rejected = rejected_containers(
-        group,
-        &new_constructs,
-        &old_constructs,
-        &old_context,
-        &new_context,
-    );
+    let rejected = rejected_containers(diff, &old_context);
 
-    let mut candidates: Vec<usize> = new_constructs
+    let mut candidates: Vec<usize> = new_nodes
         .iter()
         .enumerate()
-        .filter(|(index, construct)| {
-            construct.kind.is_editable()
-                && intersects(&construct.span, &new_context)
-                && !has_rejected_ancestor(*index, &new_constructs, &rejected)
-                && accepts(construct, &new_constructs, &old_constructs, &old_context)
+        .filter(|(index, node)| {
+            node.kind.is_editable()
+                && intersects(&node.span, &new_context)
+                && !has_rejected_ancestor(*index, new_nodes, &rejected)
+                && accepts(*index, diff, &old_context, old_source, new_source)
         })
         .map(|(index, _)| index)
         .collect();
 
     candidates.sort_by_key(|&index| {
         (
-            new_constructs[index].span.start,
-            Reverse(new_constructs[index].span.end),
+            new_nodes[index].span.start,
+            Reverse(new_nodes[index].span.end),
         )
     });
     let mut maximal: Vec<usize> = Vec::new();
     for index in candidates {
-        let span = &new_constructs[index].span;
-        if maximal
-            .iter()
-            .any(|&kept| new_constructs[kept].contains(span))
-        {
+        let span = &new_nodes[index].span;
+        if maximal.iter().any(|&kept| new_nodes[kept].contains(span)) {
             continue;
         }
         maximal.push(index);
     }
-    maximal.sort_by_key(|&index| new_constructs[index].span.start);
+    maximal.sort_by_key(|&index| new_nodes[index].span.start);
 
-    let mut used_old = vec![false; old_constructs.len()];
     let mut changes = Vec::new();
     for new_index in maximal {
-        let new_construct = &new_constructs[new_index];
-        let kind = ChangeKind::from_construct(new_construct.kind);
-        let old_index = find_old_pair(
-            new_construct,
-            &old_constructs,
-            &mut used_old,
+        let new_node = &new_nodes[new_index];
+        let kind = ChangeKind::from_node(new_node.kind);
+        match decide_node(
+            new_index,
+            diff,
             &old_context,
-            group.removed.is_empty(),
             &new_context,
-        );
-        if let Some(old_index) = old_index {
-            let old_construct = &old_constructs[old_index];
-            let replacement = new_source[new_construct.span.clone()].to_string();
-            if old_source[old_construct.span.clone()] == replacement {
-                continue;
+            group.removed.is_empty(),
+        ) {
+            Decision::Replace { old_index } => {
+                let old_node = &old_nodes[old_index];
+                let replacement = new_source[new_node.span.clone()].to_string();
+                if old_source[old_node.span.clone()] == replacement {
+                    continue;
+                }
+                changes.push(Change {
+                    kind,
+                    old_span: old_node.span.clone(),
+                    replacement,
+                    old_line: line_number(old_source, old_node.span.start),
+                });
             }
-            changes.push(Change {
-                kind,
-                old_span: old_construct.span.clone(),
-                replacement,
-                old_line: line_number(old_source, old_construct.span.start),
-            });
-            continue;
-        }
-        match new_construct.kind {
-            ConstructKind::Declaration | ConstructKind::Import => {
+            Decision::InsertDeclaration => {
                 let Some(replacement) =
-                    line_insertion(new_source, &new_lines, &new_construct.span, &new_context)
+                    line_insertion(new_source, &new_lines, &new_node.span, &new_context)
                 else {
                     continue;
                 };
@@ -235,13 +226,13 @@ pub(super) fn classify_group(
                     old_line: line_number(old_source, point),
                 });
             }
-            _ => {
+            Decision::InsertMiddle => {
                 if let Some((point, replacement)) = middle_insertion(
                     old_source,
                     new_source,
                     &old_context,
                     &new_context,
-                    &new_construct.span,
+                    &new_node.span,
                 ) {
                     changes.push(Change {
                         kind,
@@ -254,14 +245,9 @@ pub(super) fn classify_group(
         }
     }
 
-    add_deletions(
-        &mut changes,
-        old_source,
-        &old_constructs,
-        &used_old,
-        &old_context,
-        &old_lines,
-    );
+    changes.extend(rename_changes(diff, old_source, &old_context, &new_context));
+
+    add_deletions(&mut changes, old_source, diff, &old_context, &old_lines);
 
     add_blank_removals(&mut changes, group, old_source, &old_lines);
     add_blank_addition(
@@ -282,6 +268,12 @@ pub(super) fn classify_group(
     );
 
     normalize_changes(changes)
+}
+
+enum Decision {
+    Replace { old_index: usize },
+    InsertDeclaration,
+    InsertMiddle,
 }
 
 fn add_whitespace_changes(
@@ -340,141 +332,135 @@ fn add_whitespace_changes(
     }
 }
 
-fn rejected_containers(
-    group: &Group,
-    new_constructs: &[Construct],
-    old_constructs: &[Construct],
-    old_context: &Range<usize>,
-    new_context: &Range<usize>,
-) -> Vec<bool> {
-    let mut rejected = vec![false; new_constructs.len()];
-    for (index, construct) in new_constructs.iter().enumerate() {
-        if !construct.kind.is_container() {
+fn rejected_containers(diff: &SyntaxDiff, old_context: &Range<usize>) -> BTreeSet<usize> {
+    let old_nodes = diff.old_model().nodes();
+    let mut rejected = BTreeSet::new();
+    for (index, node) in diff.new_model().nodes().iter().enumerate() {
+        if !node.kind.is_container() {
             continue;
         }
-        let is_new = if let Some(key) = &construct.key {
-            !old_constructs.iter().any(|old| {
-                old.kind == construct.kind
-                    && old.key.as_deref() == Some(key.as_str())
-                    && intersects(&old.span, old_context)
-            })
-        } else if group.removed.is_empty() {
-            contained(&construct.span, new_context)
-        } else {
-            !old_constructs
-                .iter()
-                .any(|old| old.kind == construct.kind && intersects(&old.span, old_context))
+        let is_new = match diff.paired_old(index) {
+            Some(old_index) => !matches_context(&old_nodes[old_index].span, old_context),
+            None => true,
         };
         if is_new {
-            rejected[index] = true;
+            rejected.insert(index);
         }
     }
     rejected
 }
 
-fn has_rejected_ancestor(index: usize, constructs: &[Construct], rejected: &[bool]) -> bool {
-    let mut parent = constructs[index].parent;
+fn has_rejected_ancestor(index: usize, nodes: &[SyntaxNode], rejected: &BTreeSet<usize>) -> bool {
+    let mut parent = nodes[index].parent;
     while let Some(parent_index) = parent {
-        if rejected.get(parent_index).copied().unwrap_or(false) {
+        if rejected.contains(&parent_index) {
             return true;
         }
-        parent = constructs
-            .get(parent_index)
-            .and_then(|construct| construct.parent);
+        parent = nodes.get(parent_index).and_then(|node| node.parent);
     }
     false
 }
 
 fn accepts(
-    construct: &Construct,
-    new_constructs: &[Construct],
-    old_constructs: &[Construct],
+    index: usize,
+    diff: &SyntaxDiff,
     old_context: &Range<usize>,
+    old_source: &str,
+    new_source: &str,
 ) -> bool {
-    if construct.kind.is_unconditional() {
+    let new_node = &diff.new_model().nodes()[index];
+    if new_node.kind.is_unconditional() {
         return true;
     }
-    if construct.kind == ConstructKind::Attribute {
-        return construct
+    if new_node.kind == NodeKind::Attribute {
+        return new_node
             .parent
-            .and_then(|parent| new_constructs.get(parent))
+            .and_then(|parent| diff.new_model().nodes().get(parent))
             .is_some();
     }
-    let Some(key) = &construct.key else {
+    let Some(old_index) = diff.paired_old(index) else {
         return false;
     };
-    old_constructs.iter().any(|old| {
-        old.kind == construct.kind
-            && old.key.as_deref() == Some(key.as_str())
-            && intersects(&old.span, old_context)
-    })
+    let old_node = &diff.old_model().nodes()[old_index];
+    if !matches_context(&old_node.span, old_context) {
+        return false;
+    }
+    if new_node.kind == NodeKind::CallArguments
+        && !anchor_matches(old_node, new_node, old_source, new_source)
+    {
+        return false;
+    }
+    true
 }
 
-fn find_old_pair(
-    construct: &Construct,
-    old_constructs: &[Construct],
-    used: &mut [bool],
+fn anchor_matches(
+    old_node: &SyntaxNode,
+    new_node: &SyntaxNode,
+    old_source: &str,
+    new_source: &str,
+) -> bool {
+    let (Some(old_anchor), Some(new_anchor)) = (&old_node.anchor, &new_node.anchor) else {
+        return old_node.anchor.is_none() && new_node.anchor.is_none();
+    };
+    let Some(old_text) = old_source.get(old_anchor.clone()) else {
+        return false;
+    };
+    let Some(new_text) = new_source.get(new_anchor.clone()) else {
+        return false;
+    };
+    normalized_text(old_text) == normalized_text(new_text)
+}
+
+fn normalized_text(text: &str) -> String {
+    text.chars().filter(|ch| !ch.is_whitespace()).collect()
+}
+
+fn decide_node(
+    new_index: usize,
+    diff: &SyntaxDiff,
     old_context: &Range<usize>,
-    old_is_insertion: bool,
     new_context: &Range<usize>,
-) -> Option<usize> {
-    if matches!(
-        construct.kind,
-        ConstructKind::Declaration | ConstructKind::Import
-    ) && old_is_insertion
-        && contained(&construct.span, new_context)
+    old_is_insertion: bool,
+) -> Decision {
+    let new_node = &diff.new_model().nodes()[new_index];
+    if matches!(new_node.kind, NodeKind::Declaration | NodeKind::Import)
+        && old_is_insertion
+        && contained(&new_node.span, new_context)
     {
-        return None;
+        return Decision::InsertDeclaration;
     }
-    let mut best: Option<(usize, usize)> = None;
-    for (index, old) in old_constructs.iter().enumerate() {
-        if used[index] || old.kind != construct.kind {
-            continue;
-        }
-        if let (Some(left), Some(right)) = (&construct.key, &old.key)
-            && left != right
-        {
-            continue;
-        }
-        let matches_context = intersects(&old.span, old_context)
-            || (old_context.start == old_context.end
-                && old_span_contains_point(&old.span, old_context.start));
-        if !matches_context {
-            continue;
-        }
-        if construct.kind == ConstructKind::MemberAccess {
-            let score = old.span.len();
-            if best.is_none_or(|(_, current)| score > current) {
-                best = Some((index, score));
-            }
-        } else {
-            used[index] = true;
-            return Some(index);
+    if let Some(old_index) = diff.paired_old(new_index) {
+        let old_node = &diff.old_model().nodes()[old_index];
+        if matches_context(&old_node.span, old_context) {
+            return Decision::Replace { old_index };
         }
     }
-    if let Some((index, _)) = best {
-        used[index] = true;
-        return Some(index);
+    match new_node.kind {
+        NodeKind::Declaration | NodeKind::Import => Decision::InsertDeclaration,
+        _ => Decision::InsertMiddle,
     }
-    None
+}
+
+fn matches_context(span: &Range<usize>, context: &Range<usize>) -> bool {
+    intersects(span, context)
+        || (context.start == context.end && old_span_contains_point(span, context.start))
 }
 
 fn add_deletions(
     changes: &mut Vec<Change>,
     old_source: &str,
-    old_constructs: &[Construct],
-    used_old: &[bool],
+    diff: &SyntaxDiff,
     old_context: &Range<usize>,
     old_lines: &LineRanges,
 ) {
     if old_context.start == old_context.end {
         return;
     }
-    for (index, old) in old_constructs.iter().enumerate() {
-        if used_old[index] {
+    for (index, old) in diff.old_model().nodes().iter().enumerate() {
+        if !matches!(old.kind, NodeKind::Declaration | NodeKind::Import) {
             continue;
         }
-        if !matches!(old.kind, ConstructKind::Declaration | ConstructKind::Import) {
+        if diff.paired_new(index).is_some() {
             continue;
         }
         if !intersects(&old.span, old_context) {
@@ -487,12 +473,225 @@ fn add_deletions(
             .start;
         let end = old_lines.full_line_with_newline(old_source, last_line).end;
         changes.push(Change {
-            kind: ChangeKind::from_construct(old.kind),
+            kind: ChangeKind::from_node(old.kind),
             old_span: start..end,
             replacement: String::new(),
             old_line: first_line + 1,
         });
     }
+}
+
+fn rename_changes(
+    diff: &SyntaxDiff,
+    old_source: &str,
+    old_context_range: &Range<usize>,
+    new_context_range: &Range<usize>,
+) -> Vec<Change> {
+    let old_tokens = context_tokens(diff.old_model().tokens(), old_context_range);
+    let new_tokens = context_tokens(diff.new_model().tokens(), new_context_range);
+    if old_tokens.is_empty() || new_tokens.is_empty() {
+        return Vec::new();
+    }
+    let Some(substitutions) = token_substitutions(&old_tokens, &new_tokens) else {
+        return Vec::new();
+    };
+    let Some(map) = RenameMap::new(
+        &old_tokens,
+        &new_tokens,
+        &substitutions,
+        diff.old_model().tokens(),
+    ) else {
+        return Vec::new();
+    };
+    substitutions
+        .into_iter()
+        .filter_map(|(old_index, new_index)| {
+            let old_token = old_tokens[old_index];
+            let new_token = new_tokens[new_index];
+            if map.pairs.get(&old_token.text).map(String::as_str) != Some(new_token.text.as_str()) {
+                return None;
+            }
+            Some(Change {
+                kind: ChangeKind::Rename,
+                old_span: old_token.span.clone(),
+                replacement: new_token.text.clone(),
+                old_line: line_number(old_source, old_token.span.start),
+            })
+        })
+        .collect()
+}
+
+fn context_tokens<'a>(tokens: &'a [SourceToken], context: &Range<usize>) -> Vec<&'a SourceToken> {
+    if context.start == context.end {
+        return Vec::new();
+    }
+    tokens
+        .iter()
+        .filter(|token| context.start <= token.span.start && token.span.end <= context.end)
+        .collect()
+}
+
+struct RenameMap {
+    pairs: BTreeMap<String, String>,
+}
+
+impl RenameMap {
+    fn new(
+        old_tokens: &[&SourceToken],
+        new_tokens: &[&SourceToken],
+        substitutions: &[(usize, usize)],
+        old_file_tokens: &[SourceToken],
+    ) -> Option<Self> {
+        if substitutions.is_empty() {
+            return None;
+        }
+        let mut pairs = BTreeMap::new();
+        let mut targets = BTreeSet::new();
+        let mut old_used = vec![false; old_tokens.len()];
+        let mut new_used = vec![false; new_tokens.len()];
+        for &(old_index, new_index) in substitutions {
+            let old_token = old_tokens.get(old_index)?;
+            let new_token = new_tokens.get(new_index)?;
+            if !old_token.renameable
+                || !new_token.renameable
+                || old_token.callee != new_token.callee
+                || old_token.text == new_token.text
+            {
+                return None;
+            }
+            if let Some(existing) = pairs.get(&old_token.text) {
+                if existing != &new_token.text {
+                    return None;
+                }
+            } else {
+                if targets.contains(&new_token.text) {
+                    return None;
+                }
+                pairs.insert(old_token.text.clone(), new_token.text.clone());
+                targets.insert(new_token.text.clone());
+            }
+            old_used[old_index] = true;
+            new_used[new_index] = true;
+        }
+        for new_name in pairs.values() {
+            if old_file_tokens.iter().any(|token| token.text == *new_name) {
+                return None;
+            }
+        }
+        for old_name in pairs.keys() {
+            if old_tokens.iter().enumerate().any(|(index, token)| {
+                token.renameable && token.text == *old_name && !old_used[index]
+            }) {
+                return None;
+            }
+        }
+        for new_name in pairs.values() {
+            if new_tokens.iter().enumerate().any(|(index, token)| {
+                token.renameable && token.text == *new_name && !new_used[index]
+            }) {
+                return None;
+            }
+        }
+        Some(Self { pairs })
+    }
+}
+
+fn token_substitutions(
+    old_tokens: &[&SourceToken],
+    new_tokens: &[&SourceToken],
+) -> Option<Vec<(usize, usize)>> {
+    let rows = old_tokens.len();
+    let columns = new_tokens.len();
+    if rows == 0 || columns == 0 || rows.saturating_mul(columns) > 4_000_000 {
+        return Some(Vec::new());
+    }
+    const INF: usize = usize::MAX / 4;
+    let mut cost = vec![vec![INF; columns + 1]; rows + 1];
+    cost[0][0] = 0;
+    for row in 0..=rows {
+        for column in 0..=columns {
+            if row == 0 && column == 0 {
+                continue;
+            }
+            let mut best = INF;
+            if row > 0 && cost[row - 1][column] < INF {
+                best = best.min(cost[row - 1][column] + 1);
+            }
+            if column > 0 && cost[row][column - 1] < INF {
+                best = best.min(cost[row][column - 1] + 1);
+            }
+            if row > 0 && column > 0 && cost[row - 1][column - 1] < INF {
+                let old = old_tokens[row - 1];
+                let new = new_tokens[column - 1];
+                let mutation = if old.text == new.text {
+                    Some(0)
+                } else if old.renameable && new.renameable && old.callee == new.callee {
+                    Some(1)
+                } else {
+                    None
+                };
+                if let Some(mutation) = mutation {
+                    best = best.min(cost[row - 1][column - 1] + mutation);
+                }
+            }
+            cost[row][column] = best;
+        }
+    }
+    let mut substitutions = Vec::new();
+    let mut aligned_old = vec![false; rows];
+    let mut aligned_new = vec![false; columns];
+    let mut row = rows;
+    let mut column = columns;
+    while row > 0 || column > 0 {
+        if row > 0
+            && column > 0
+            && old_tokens[row - 1].text == new_tokens[column - 1].text
+            && cost[row][column] == cost[row - 1][column - 1]
+        {
+            aligned_old[row - 1] = true;
+            aligned_new[column - 1] = true;
+            row -= 1;
+            column -= 1;
+            continue;
+        }
+        if row > 0
+            && column > 0
+            && old_tokens[row - 1].renameable
+            && new_tokens[column - 1].renameable
+            && old_tokens[row - 1].callee == new_tokens[column - 1].callee
+            && old_tokens[row - 1].text != new_tokens[column - 1].text
+            && cost[row][column] == cost[row - 1][column - 1] + 1
+        {
+            aligned_old[row - 1] = true;
+            aligned_new[column - 1] = true;
+            substitutions.push((row - 1, column - 1));
+            row -= 1;
+            column -= 1;
+            continue;
+        }
+        if column > 0 && cost[row][column] == cost[row][column - 1] + 1 {
+            column -= 1;
+            continue;
+        }
+        if row > 0 && cost[row][column] == cost[row - 1][column] + 1 {
+            row -= 1;
+            continue;
+        }
+        break;
+    }
+    if old_tokens
+        .iter()
+        .enumerate()
+        .any(|(index, token)| token.renameable && !aligned_old[index])
+        || new_tokens
+            .iter()
+            .enumerate()
+            .any(|(index, token)| token.renameable && !aligned_new[index])
+    {
+        return None;
+    }
+    substitutions.reverse();
+    Some(substitutions)
 }
 
 fn add_blank_removals(
@@ -1002,6 +1201,9 @@ fn argument_line(line: &SyntaxLine) -> bool {
 }
 
 fn pair_accepts(old: &SyntaxLine, new: &SyntaxLine, mechanical: bool) -> bool {
+    if has_unscoped_identifier_rename(old, new) {
+        return false;
+    }
     char_changes(&old.text, &new.text).is_some_and(|changes| {
         changes.into_iter().all(|change| {
             let removed_ok = change.removed.is_none_or(|(at, ch)| {
@@ -1017,6 +1219,70 @@ fn pair_accepts(old: &SyntaxLine, new: &SyntaxLine, mechanical: bool) -> bool {
             removed_ok && added_ok
         })
     })
+}
+
+fn has_unscoped_identifier_rename(old: &SyntaxLine, new: &SyntaxLine) -> bool {
+    let (old_skeleton, old_identifiers) = line_spelling(&old.text);
+    let (new_skeleton, new_identifiers) = line_spelling(&new.text);
+    if old_skeleton != new_skeleton || old_identifiers.len() != new_identifiers.len() {
+        return false;
+    }
+    for ((old_name, old_at), (new_name, new_at)) in old_identifiers.iter().zip(&new_identifiers) {
+        if old_name == new_name {
+            continue;
+        }
+        let allowed = inside_call(old, *old_at)
+            || inside_call(new, *new_at)
+            || char_before(&old.text, *old_at) == Some('.')
+            || char_before(&new.text, *new_at) == Some('.')
+            || followed_by_call(&old.text, *old_at, old_name.chars().count())
+            || followed_by_call(&new.text, *new_at, new_name.chars().count());
+        if !allowed {
+            return true;
+        }
+    }
+    false
+}
+
+fn followed_by_call(text: &str, index: usize, len: usize) -> bool {
+    text.chars()
+        .skip(index + len)
+        .find(|ch| !ch.is_whitespace())
+        == Some('(')
+}
+
+fn char_before(text: &str, index: usize) -> Option<char> {
+    index
+        .checked_sub(1)
+        .and_then(|before| text.chars().nth(before))
+}
+
+fn line_spelling(text: &str) -> (String, Vec<(String, usize)>) {
+    let chars: Vec<char> = text.chars().collect();
+    let mut skeleton = String::new();
+    let mut identifiers = Vec::new();
+    let mut index = 0usize;
+    while index < chars.len() {
+        let ch = chars[index];
+        if ch.is_alphabetic() || matches!(ch, '_' | '$') {
+            let start = index;
+            let mut identifier = String::new();
+            while index < chars.len() {
+                let next = chars[index];
+                if next.is_alphanumeric() || matches!(next, '_' | '$') {
+                    identifier.push(next);
+                    index += 1;
+                } else {
+                    break;
+                }
+            }
+            identifiers.push((identifier, start));
+        } else {
+            skeleton.push(ch);
+            index += 1;
+        }
+    }
+    (skeleton, identifiers)
 }
 
 struct CharChange {

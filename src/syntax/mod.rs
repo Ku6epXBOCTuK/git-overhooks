@@ -1,3 +1,4 @@
+mod diff;
 mod language;
 mod lines;
 mod markup;
@@ -6,14 +7,14 @@ mod script;
 
 use std::ops::Range;
 
+pub(crate) use diff::SyntaxDiff;
 pub(crate) use language::{Language, SyntaxFamily};
 pub(crate) use lines::{CellKind, FileSyntax, SyntaxLine};
 
 #[derive(Debug, Clone)]
 pub(crate) enum SourceAnalysis {
     Parsed {
-        old: SyntaxModel,
-        new: SyntaxModel,
+        diff: SyntaxDiff,
     },
     Fallback {
         old: FileSyntax,
@@ -31,8 +32,7 @@ impl SourceAnalysis {
             SyntaxFamily::Rust => {
                 if let (Some(old_model), Some(new_model)) = (rust::parse(old), rust::parse(new)) {
                     return Self::Parsed {
-                        old: old_model,
-                        new: new_model,
+                        diff: SyntaxDiff::new(old, new, old_model, new_model),
                     };
                 }
                 Self::Fallback {
@@ -45,8 +45,7 @@ impl SourceAnalysis {
                     (script::parse(old, file), script::parse(new, file))
                 {
                     return Self::Parsed {
-                        old: old_model,
-                        new: new_model,
+                        diff: SyntaxDiff::new(old, new, old_model, new_model),
                     };
                 }
                 Self::Fallback {
@@ -63,7 +62,7 @@ impl SourceAnalysis {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ConstructKind {
+pub enum NodeKind {
     Declaration,
     Import,
     Signature,
@@ -78,7 +77,7 @@ pub enum ConstructKind {
     Class,
 }
 
-impl ConstructKind {
+impl NodeKind {
     pub(crate) fn is_container(self) -> bool {
         matches!(self, Self::Function | Self::Statement | Self::Class)
     }
@@ -93,30 +92,43 @@ impl ConstructKind {
 }
 
 #[derive(Debug, Clone)]
-pub struct Construct {
-    pub kind: ConstructKind,
+pub struct SyntaxNode {
+    pub kind: NodeKind,
     pub span: Range<usize>,
-    pub key: Option<String>,
     pub parent: Option<usize>,
+    pub anchor: Option<Range<usize>>,
 }
 
-impl Construct {
+impl SyntaxNode {
     pub(crate) fn contains(&self, span: &Range<usize>) -> bool {
         self.span.start <= span.start && span.end <= self.span.end
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceToken {
+    pub text: String,
+    pub span: Range<usize>,
+    pub renameable: bool,
+    pub callee: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct SyntaxModel {
-    constructs: Vec<Construct>,
+    nodes: Vec<SyntaxNode>,
+    tokens: Vec<SourceToken>,
 }
 
 impl SyntaxModel {
-    pub fn new(constructs: Vec<Construct>) -> Self {
-        Self { constructs }
+    pub fn new(nodes: Vec<SyntaxNode>, tokens: Vec<SourceToken>) -> Self {
+        Self { nodes, tokens }
     }
 
-    pub(crate) fn constructs(&self) -> &[Construct] {
-        &self.constructs
+    pub(crate) fn nodes(&self) -> &[SyntaxNode] {
+        &self.nodes
+    }
+
+    pub(crate) fn tokens(&self) -> &[SourceToken] {
+        &self.tokens
     }
 }

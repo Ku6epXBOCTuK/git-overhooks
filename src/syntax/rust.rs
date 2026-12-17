@@ -1,13 +1,13 @@
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::ops::Range;
 
-use proc_macro2::Span;
+use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
 use syn::parse::Parser;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::visit::Visit;
 
-use super::{Construct, ConstructKind, SyntaxModel};
+use super::{NodeKind, SourceToken, SyntaxModel, SyntaxNode};
 
 struct LineIndex {
     lines: Vec<(usize, usize)>,
@@ -30,7 +30,7 @@ impl LineIndex {
         Self { lines }
     }
 
-    fn offset(&self, source: &str, line: usize, column: usize) -> usize {
+    fn line_column(&self, source: &str, line: usize, column: usize) -> usize {
         let Some(&(start, end)) = self.lines.get(line.saturating_sub(1)) else {
             return source.len();
         };
@@ -46,18 +46,17 @@ impl LineIndex {
 fn span_range(span: Span, source: &str, lines: &LineIndex) -> Range<usize> {
     let start = span.start();
     let end = span.end();
-    let first = lines.offset(source, start.line, start.column);
-    let last = lines.offset(source, end.line, end.column);
+    let first = lines.line_column(source, start.line, start.column);
+    let last = lines.line_column(source, end.line, end.column);
     first.min(last)..first.max(last)
 }
 
 struct Collector<'a> {
     source: &'a str,
     lines: LineIndex,
-    constructs: Vec<Construct>,
-    scope: Vec<String>,
-    owners: Vec<String>,
-    counts: BTreeMap<String, usize>,
+    nodes: Vec<SyntaxNode>,
+    roles: Vec<Range<usize>>,
+    callees: Vec<Range<usize>>,
     parent: Option<usize>,
 }
 
@@ -70,35 +69,6 @@ impl<'a> Collector<'a> {
         span_range(span, self.source, &self.lines)
     }
 
-    fn text(&self, range: &Range<usize>) -> String {
-        normalize(&self.source[range.clone()])
-    }
-
-    fn scope_path(&self) -> String {
-        self.scope.join("::")
-    }
-
-    fn next_key(&mut self, base: String) -> String {
-        let count = self.counts.entry(base.clone()).or_default();
-        *count += 1;
-        format!("{base}#{count}")
-    }
-
-    fn push_scope(&mut self, label: String) {
-        self.scope.push(label);
-    }
-
-    fn pop_scope(&mut self) {
-        self.scope.pop();
-    }
-
-    fn current_owner(&self) -> String {
-        self.owners
-            .last()
-            .cloned()
-            .unwrap_or_else(|| "".to_string())
-    }
-
     fn enter(&mut self, parent: Option<usize>) -> Option<usize> {
         std::mem::replace(&mut self.parent, parent)
     }
@@ -107,35 +77,41 @@ impl<'a> Collector<'a> {
         self.parent = previous;
     }
 
-    fn push(
+    fn push(&mut self, kind: NodeKind, span: Range<usize>) -> Option<usize> {
+        self.push_anchored(kind, span, None)
+    }
+
+    fn push_anchored(
         &mut self,
-        kind: ConstructKind,
+        kind: NodeKind,
         span: Range<usize>,
-        key: Option<String>,
+        anchor: Option<Range<usize>>,
     ) -> Option<usize> {
         if span.start >= span.end {
             return None;
         }
-        let index = self.constructs.len();
-        self.constructs.push(Construct {
+        let index = self.nodes.len();
+        self.nodes.push(SyntaxNode {
             kind,
             span,
-            key,
             parent: self.parent,
+            anchor,
         });
         Some(index)
     }
 
-    fn add_unconditional(&mut self, kind: ConstructKind, span: Range<usize>) {
-        self.push(kind, span, None);
+    fn add(&mut self, kind: NodeKind, span: Range<usize>) {
+        self.push(kind, span);
     }
 
-    fn add_keyed(&mut self, kind: ConstructKind, span: Range<usize>, key: String) {
-        self.push(kind, span, Some(key));
+    fn add_anchored(&mut self, kind: NodeKind, span: Range<usize>, anchor: Range<usize>) {
+        self.push_anchored(kind, span, Some(anchor));
     }
 
-    fn add_macro_body(&mut self, span: Range<usize>) {
-        self.push(ConstructKind::MacroBody, span, None);
+    fn add_role(&mut self, range: Range<usize>) {
+        if range.start < range.end {
+            self.roles.push(range);
+        }
     }
 
     fn item_span(&self, attrs: &[syn::Attribute], range: Range<usize>) -> Range<usize> {
@@ -148,10 +124,10 @@ impl<'a> Collector<'a> {
         start..range.end
     }
 
-    fn add_function_attributes(&mut self, attrs: &[syn::Attribute], key: &str) {
+    fn add_function_attributes(&mut self, attrs: &[syn::Attribute]) {
         for attr in attrs {
             let range = self.range(attr);
-            self.add_keyed(ConstructKind::Attribute, range, key.to_string());
+            self.add(NodeKind::Attribute, range);
         }
     }
 
@@ -161,7 +137,6 @@ impl<'a> Collector<'a> {
         sig: &syn::Signature,
         vis: Option<&syn::Visibility>,
         block_start: usize,
-        key: &str,
     ) {
         let sig_start = self.range(sig).start;
         let start = vis
@@ -169,30 +144,19 @@ impl<'a> Collector<'a> {
             .filter(|range| range.start < range.end && range.start < sig_start)
             .map(|range| range.start)
             .unwrap_or(sig_start);
-        self.add_keyed(
-            ConstructKind::Signature,
-            start..block_start,
-            key.to_string(),
-        );
-        self.add_function_attributes(attrs, key);
+        self.add(NodeKind::Signature, start..block_start);
+        self.add_function_attributes(attrs);
     }
 
     fn begin_function(
         &mut self,
         attrs: &[syn::Attribute],
         item_range: Range<usize>,
-        name: &str,
-    ) -> (String, Option<usize>) {
-        let key = self.next_key(format!("sig:{}:{}", self.scope_path(), name));
+    ) -> Option<usize> {
         let span = self.item_span(attrs, item_range);
-        let container = self.push(ConstructKind::Function, span, Some(key.clone()));
-        let previous = self.enter(container);
-        (key, previous)
+        let container = self.push(NodeKind::Function, span);
+        self.enter(container)
     }
-}
-
-fn normalize(text: &str) -> String {
-    text.chars().filter(|ch| !ch.is_whitespace()).collect()
 }
 
 fn pattern_is_destructuring(pattern: &syn::Pat) -> bool {
@@ -200,17 +164,6 @@ fn pattern_is_destructuring(pattern: &syn::Pat) -> bool {
         pattern,
         syn::Pat::Struct(_) | syn::Pat::Tuple(_) | syn::Pat::TupleStruct(_) | syn::Pat::Slice(_)
     )
-}
-
-fn local_identity(pattern: &syn::Pat) -> String {
-    match pattern {
-        syn::Pat::Ident(ident) => ident.ident.to_string(),
-        syn::Pat::Struct(_) => "struct".to_string(),
-        syn::Pat::Tuple(_) => "tuple".to_string(),
-        syn::Pat::TupleStruct(_) => "tuple_struct".to_string(),
-        syn::Pat::Slice(_) => "slice".to_string(),
-        _ => "pattern".to_string(),
-    }
 }
 
 fn member_chain_start(collector: &Collector<'_>, expr: &syn::ExprField) -> usize {
@@ -224,8 +177,17 @@ fn member_chain_start(collector: &Collector<'_>, expr: &syn::ExprField) -> usize
 }
 
 impl<'ast> Visit<'ast> for Collector<'_> {
+    fn visit_ident(&mut self, ident: &'ast proc_macro2::Ident) {
+        let range = self.token_range(ident.span());
+        self.add_role(range);
+    }
+
+    fn visit_attribute(&mut self, _attribute: &'ast syn::Attribute) {}
+
+    fn visit_lifetime(&mut self, _lifetime: &'ast syn::Lifetime) {}
+
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
-        self.add_macro_body(self.range(mac));
+        self.add(NodeKind::MacroBody, self.range(mac));
         if let Ok(expressions) =
             Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated.parse2(mac.tokens.clone())
         {
@@ -233,36 +195,45 @@ impl<'ast> Visit<'ast> for Collector<'_> {
                 self.visit_expr(expression);
             }
         }
-        syn::visit::visit_macro(self, mac);
+    }
+
+    fn visit_field_value(&mut self, field: &'ast syn::FieldValue) {
+        if field.colon_token.is_none() {
+            return;
+        }
+        syn::visit::visit_field_value(self, field);
+    }
+
+    fn visit_field_pat(&mut self, field: &'ast syn::FieldPat) {
+        if field.colon_token.is_none() {
+            return;
+        }
+        syn::visit::visit_field_pat(self, field);
     }
 
     fn visit_item_use(&mut self, item: &'ast syn::ItemUse) {
         let range = self.item_span(&item.attrs, self.range(item));
-        self.add_unconditional(ConstructKind::Import, range);
+        self.add(NodeKind::Import, range);
         syn::visit::visit_item_use(self, item);
     }
 
     fn visit_item_extern_crate(&mut self, item: &'ast syn::ItemExternCrate) {
         let range = self.item_span(&item.attrs, self.range(item));
-        self.add_unconditional(ConstructKind::Import, range);
+        self.add(NodeKind::Import, range);
         syn::visit::visit_item_extern_crate(self, item);
     }
 
     fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
         if item.content.is_none() {
             let range = self.item_span(&item.attrs, self.range(item));
-            self.add_unconditional(ConstructKind::Import, range);
-            syn::visit::visit_item_mod(self, item);
-        } else {
-            self.push_scope(format!("mod:{}", item.ident));
-            syn::visit::visit_item_mod(self, item);
-            self.pop_scope();
+            self.add(NodeKind::Import, range);
         }
+        syn::visit::visit_item_mod(self, item);
     }
 
     fn visit_item_struct(&mut self, item: &'ast syn::ItemStruct) {
         let range = self.item_span(&item.attrs, self.range(item));
-        let container = self.push(ConstructKind::Declaration, range, None);
+        let container = self.push(NodeKind::Declaration, range);
         let previous = self.enter(container);
         syn::visit::visit_item_struct(self, item);
         self.leave(previous);
@@ -270,7 +241,7 @@ impl<'ast> Visit<'ast> for Collector<'_> {
 
     fn visit_item_enum(&mut self, item: &'ast syn::ItemEnum) {
         let range = self.item_span(&item.attrs, self.range(item));
-        let container = self.push(ConstructKind::Declaration, range, None);
+        let container = self.push(NodeKind::Declaration, range);
         let previous = self.enter(container);
         syn::visit::visit_item_enum(self, item);
         self.leave(previous);
@@ -278,7 +249,7 @@ impl<'ast> Visit<'ast> for Collector<'_> {
 
     fn visit_item_union(&mut self, item: &'ast syn::ItemUnion) {
         let range = self.item_span(&item.attrs, self.range(item));
-        let container = self.push(ConstructKind::Declaration, range, None);
+        let container = self.push(NodeKind::Declaration, range);
         let previous = self.enter(container);
         syn::visit::visit_item_union(self, item);
         self.leave(previous);
@@ -286,61 +257,47 @@ impl<'ast> Visit<'ast> for Collector<'_> {
 
     fn visit_item_type(&mut self, item: &'ast syn::ItemType) {
         let range = self.item_span(&item.attrs, self.range(item));
-        let container = self.push(ConstructKind::Declaration, range, None);
+        let container = self.push(NodeKind::Declaration, range);
         let previous = self.enter(container);
         syn::visit::visit_item_type(self, item);
         self.leave(previous);
     }
 
     fn visit_item_impl(&mut self, item: &'ast syn::ItemImpl) {
-        let label = format!("impl:{}", self.text(&self.range(&item.self_ty)));
-        self.push_scope(label);
         syn::visit::visit_item_impl(self, item);
-        self.pop_scope();
     }
 
     fn visit_item_trait(&mut self, item: &'ast syn::ItemTrait) {
-        self.push_scope(format!("trait:{}", item.ident));
         syn::visit::visit_item_trait(self, item);
-        self.pop_scope();
     }
 
     fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
-        let name = item.sig.ident.to_string();
         let block_start = self.token_range(item.block.brace_token.span.open()).start;
-        let (key, previous) = self.begin_function(&item.attrs, self.range(item), &name);
-        self.add_signature(&item.attrs, &item.sig, Some(&item.vis), block_start, &key);
-        self.push_scope(format!("fn:{name}"));
+        let previous = self.begin_function(&item.attrs, self.range(item));
+        self.add_signature(&item.attrs, &item.sig, Some(&item.vis), block_start);
         syn::visit::visit_item_fn(self, item);
-        self.pop_scope();
         self.leave(previous);
     }
 
     fn visit_impl_item_fn(&mut self, item: &'ast syn::ImplItemFn) {
-        let name = item.sig.ident.to_string();
         let block_start = self.token_range(item.block.brace_token.span.open()).start;
-        let (key, previous) = self.begin_function(&item.attrs, self.range(item), &name);
-        self.add_signature(&item.attrs, &item.sig, Some(&item.vis), block_start, &key);
-        self.push_scope(format!("fn:{name}"));
+        let previous = self.begin_function(&item.attrs, self.range(item));
+        self.add_signature(&item.attrs, &item.sig, Some(&item.vis), block_start);
         syn::visit::visit_impl_item_fn(self, item);
-        self.pop_scope();
         self.leave(previous);
     }
 
     fn visit_trait_item_fn(&mut self, item: &'ast syn::TraitItemFn) {
-        let name = item.sig.ident.to_string();
         let end = item
             .default
             .as_ref()
             .map(|block| self.token_range(block.brace_token.span.open()).start)
             .unwrap_or_else(|| self.range(&item.sig).end);
         let start = self.range(&item.sig).start;
-        let (key, previous) = self.begin_function(&item.attrs, self.range(item), &name);
-        self.add_function_attributes(&item.attrs, &key);
-        self.add_keyed(ConstructKind::Signature, start..end, key);
-        self.push_scope(format!("fn:{name}"));
+        let previous = self.begin_function(&item.attrs, self.range(item));
+        self.add_function_attributes(&item.attrs);
+        self.add(NodeKind::Signature, start..end);
         syn::visit::visit_trait_item_fn(self, item);
-        self.pop_scope();
         self.leave(previous);
     }
 
@@ -351,14 +308,14 @@ impl<'ast> Visit<'ast> for Collector<'_> {
             }
             syn::Stmt::Expr(expr, _) => {
                 let range = self.range(expr);
-                let container = self.push(ConstructKind::Statement, range, None);
+                let container = self.push(NodeKind::Statement, range);
                 let previous = self.enter(container);
                 syn::visit::visit_stmt(self, stmt);
                 self.leave(previous);
             }
             syn::Stmt::Macro(mac) => {
                 let range = self.range(mac);
-                let container = self.push(ConstructKind::Statement, range, None);
+                let container = self.push(NodeKind::Statement, range);
                 let previous = self.enter(container);
                 syn::visit::visit_stmt(self, stmt);
                 self.leave(previous);
@@ -368,66 +325,55 @@ impl<'ast> Visit<'ast> for Collector<'_> {
 
     fn visit_local(&mut self, local: &'ast syn::Local) {
         let range = self.item_span(&local.attrs, self.range(local));
-        let identity = local_identity(&local.pat);
-        let key = self.next_key(format!("local:{}:{}", self.scope_path(), identity));
-        let container = self.push(ConstructKind::Statement, range, Some(key));
+        let anchor = if pattern_is_destructuring(&local.pat) {
+            None
+        } else {
+            Some(self.range(&local.pat))
+        };
+        let container = self.push_anchored(NodeKind::Statement, range, anchor);
         let previous = self.enter(container);
         if pattern_is_destructuring(&local.pat) {
             let range = self.range(&local.pat);
-            let key = self.next_key(format!("destructuring:{}", self.scope_path()));
-            self.add_keyed(ConstructKind::Destructuring, range, key);
+            self.add(NodeKind::Destructuring, range);
         }
-        let owner = self.text(&self.range(&local.pat));
-        self.owners.push(owner);
         syn::visit::visit_local(self, local);
-        self.owners.pop();
         self.leave(previous);
     }
 
     fn visit_expr_call(&mut self, expr: &'ast syn::ExprCall) {
         let open = self.token_range(expr.paren_token.span.open()).start;
         let close = self.token_range(expr.paren_token.span.close()).end;
-        let callee = self.text(&self.range(&expr.func));
-        let key = self.next_key(format!("call:{}:{}", self.scope_path(), callee));
-        self.add_keyed(ConstructKind::CallArguments, open..close, key);
-        self.push_scope("call".to_string());
+        let anchor = self.range(&expr.func);
+        self.callees.push(anchor.clone());
+        self.add_anchored(NodeKind::CallArguments, open..close, anchor);
         syn::visit::visit_expr_call(self, expr);
-        self.pop_scope();
     }
 
     fn visit_expr_method_call(&mut self, expr: &'ast syn::ExprMethodCall) {
         let open = self.token_range(expr.paren_token.span.open()).start;
         let close = self.token_range(expr.paren_token.span.close()).end;
-        let method = expr.method.to_string();
-        let key = self.next_key(format!("method:{}:{}", self.scope_path(), method));
-        self.add_keyed(ConstructKind::CallArguments, open..close, key);
-        self.push_scope(format!("method:{method}"));
+        let anchor = self.token_range(expr.method.span());
+        self.callees.push(anchor.clone());
+        self.add_anchored(NodeKind::CallArguments, open..close, anchor);
         syn::visit::visit_expr_method_call(self, expr);
-        self.pop_scope();
     }
 
     fn visit_expr_array(&mut self, expr: &'ast syn::ExprArray) {
         let open = self.token_range(expr.bracket_token.span.open()).start;
         let close = self.token_range(expr.bracket_token.span.close()).end;
-        let owner = self.current_owner();
-        let base = format!("array:{}:{}", self.scope_path(), owner);
-        let key = self.next_key(base);
-        self.add_keyed(ConstructKind::ArrayElements, open..close, key);
+        self.add(NodeKind::ArrayElements, open..close);
         syn::visit::visit_expr_array(self, expr);
     }
 
     fn visit_expr_field(&mut self, expr: &'ast syn::ExprField) {
         let start = member_chain_start(self, expr);
         let end = self.range(&expr.member).end;
-        self.add_unconditional(ConstructKind::MemberAccess, start..end);
+        self.add(NodeKind::MemberAccess, start..end);
         syn::visit::visit_expr_field(self, expr);
     }
 
     fn visit_expr_assign(&mut self, expr: &'ast syn::ExprAssign) {
-        let owner = format!("assign:{}", self.text(&self.range(&expr.left)));
-        self.owners.push(owner);
         syn::visit::visit_expr_assign(self, expr);
-        self.owners.pop();
     }
 }
 
@@ -440,12 +386,122 @@ pub fn parse(source: &str) -> Option<SyntaxModel> {
     let mut collector = Collector {
         source,
         lines,
-        constructs: Vec::new(),
-        scope: Vec::new(),
-        owners: Vec::new(),
-        counts: BTreeMap::new(),
+        nodes: Vec::new(),
+        roles: Vec::new(),
+        callees: Vec::new(),
         parent: None,
     };
     collector.visit_file(&file);
-    Some(SyntaxModel::new(collector.constructs))
+    let roles: BTreeSet<(usize, usize)> = collector
+        .roles
+        .into_iter()
+        .map(|range| (range.start, range.end))
+        .collect();
+    let callees: BTreeSet<(usize, usize)> = collector
+        .callees
+        .into_iter()
+        .map(|range| (range.start, range.end))
+        .collect();
+    let stream = source.parse::<TokenStream>().ok()?;
+    let mut tokens = Vec::new();
+    collect_tokens(
+        stream,
+        source,
+        &collector.lines,
+        &roles,
+        &callees,
+        &mut tokens,
+    );
+    Some(SyntaxModel::new(collector.nodes, tokens))
+}
+
+fn collect_tokens(
+    stream: TokenStream,
+    source: &str,
+    lines: &LineIndex,
+    roles: &BTreeSet<(usize, usize)>,
+    callees: &BTreeSet<(usize, usize)>,
+    tokens: &mut Vec<SourceToken>,
+) {
+    for tree in stream {
+        match tree {
+            TokenTree::Group(group) => {
+                let open_range = span_range(group.span_open(), source, lines);
+                tokens.push(SourceToken {
+                    text: open_delimiter(group.delimiter()).to_string(),
+                    span: open_range,
+                    renameable: false,
+                    callee: false,
+                });
+                collect_tokens(group.stream(), source, lines, roles, callees, tokens);
+                let close_range = span_range(group.span_close(), source, lines);
+                tokens.push(SourceToken {
+                    text: close_delimiter(group.delimiter()).to_string(),
+                    span: close_range,
+                    renameable: false,
+                    callee: false,
+                });
+            }
+            TokenTree::Ident(ident) => {
+                let range = span_range(ident.span(), source, lines);
+                let text = source
+                    .get(range.clone())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| ident.to_string());
+                let callee = callees
+                    .iter()
+                    .any(|(start, end)| *start <= range.start && range.end <= *end);
+                tokens.push(SourceToken {
+                    renameable: roles.contains(&(range.start, range.end)),
+                    callee,
+                    span: range,
+                    text,
+                });
+            }
+            TokenTree::Punct(punct) => {
+                let range = span_range(punct.span(), source, lines);
+                let text = source
+                    .get(range.clone())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| punct.as_char().to_string());
+                tokens.push(SourceToken {
+                    text,
+                    span: range,
+                    renameable: false,
+                    callee: false,
+                });
+            }
+            TokenTree::Literal(literal) => {
+                let range = span_range(literal.span(), source, lines);
+                let text = source
+                    .get(range.clone())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| literal.to_string());
+                tokens.push(SourceToken {
+                    text,
+                    span: range,
+                    renameable: false,
+                    callee: false,
+                });
+            }
+        }
+    }
+}
+
+fn open_delimiter(delimiter: Delimiter) -> char {
+    match delimiter {
+        Delimiter::Parenthesis => '(',
+        Delimiter::Brace => '{',
+        Delimiter::Bracket => '[',
+        Delimiter::None => '\0',
+    }
+}
+
+fn close_delimiter(delimiter: Delimiter) -> char {
+    match delimiter {
+        Delimiter::Parenthesis => ')',
+        Delimiter::Brace => '}',
+        Delimiter::Bracket => ']',
+        Delimiter::None => '\0',
+    }
 }

@@ -265,6 +265,10 @@ EXIT CODE
   - Attributes of an existing function or existing declaration. Attributes
     of a new function stay unstaged with the function.
   - A change inside an existing destructuring binding.
+  - An identifier rename in changed Rust, TypeScript, JavaScript or JSX code.
+    The rename maps old names to new names one-to-one, each new name is absent
+    from the old file, and every occurrence in the changed region is updated.
+    Locals, parameters, functions, types and fields are covered.
   - A function signature of a function already in the index. A signature
     covers attributes, modifiers, name, generics, parameters, where clause
     and return type; its body is not a declaration. A new function stays
@@ -274,11 +278,11 @@ EXIT CODE
   Changes stay unstaged for review when they add statements, blocks,
   conditions, operators or literals, add a new destructuring statement or
   change its initializer, edit unparsed macro bodies or comments, remove
-  statements, or rename functions and variables outside a member path.
-  Macro arguments that parse as expressions are analyzed like ordinary code.
-  Files that do not parse and Svelte, HTML, CSS use the line heuristics
-  fallback. Other files, including README and ordinary text files, stay
-  unstaged for review.
+  statements, or rename an identifier to an existing name. Shorthand fields,
+  labels, keys and string or comment contents stay unstaged. Macro arguments
+  that parse as expressions are analyzed like ordinary code. Files that do
+  not parse and Svelte, HTML, CSS use the line heuristics fallback. Other
+  files, including README and ordinary text files, stay unstaged for review.
 
 SCOPE
   The diff between the index and the working tree is used. Changes already
