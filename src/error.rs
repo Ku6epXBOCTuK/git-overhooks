@@ -57,6 +57,9 @@ pub(crate) enum AppError {
 
     #[error("Invalid config file {path}: {message}")]
     Config { path: String, message: String },
+
+    #[error("tracker {url}: {detail}")]
+    Tracker { url: String, detail: String },
 }
 
 #[repr(u8)]
@@ -122,7 +125,8 @@ impl AppError {
             | Self::Unknown(_)
             | Self::InvalidArgument(_)
             | Self::HooksPathBinMissing(_)
-            | Self::Config { .. } => ExitCode::from(AppExitCode::UnknownError),
+            | Self::Config { .. }
+            | Self::Tracker { .. } => ExitCode::from(AppExitCode::UnknownError),
         }
     }
 }

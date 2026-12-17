@@ -130,8 +130,8 @@ EXIT CODE
     )]
     Ascii(AsciiArgs),
     #[command(
-        about = "Ignore checks for a repository, wholly or one by one",
-        long_about = "Ignore checks for a repository, wholly or one by one.",
+        about = "Ignore built-in checks and actions for a repository",
+        long_about = "Ignore built-in checks and actions for a repository, wholly or one by one.",
         after_long_help = format!(r#"WHERE THE RULES LIVE
   global:   ~/.config/goh/goh.toml
   project:  goh.toml (with --project)
@@ -149,28 +149,31 @@ FOLDERS
   cover a repository rooted in that folder itself; run goh ignore there.
   Outside a repository --folder is required, otherwise goh only prints a hint.
 
-CHECKS
+BUILT-INS
 {}
-  No checks means every check for that repository.
-  A skipped check prints a yellow [goh] <check>: ignored line in the hook.
+  Include the hook and its reserved script name.
+  No names means every built-in for that repository.
+  A skipped built-in prints a yellow [goh] <name>: ignored line in the hook.
   Manual runs (goh comments, goh ascii) are never affected: the ignore
   only stops the git hook.
 
 EXAMPLES
-  goh ignore                              every check in the current repository
+  goh ignore                              every built-in in the current repository
   goh ignore format                       only the formatter here
+  goh ignore tasks                        only task closing after commits here
   goh ignore --folder format              every project under this folder
   goh ignore --repo "github.com/acme/*"   a whole owner, from anywhere
-  goh unignore comments                   one check is back
+  goh unignore comments                   one built-in is back
   goh ignore --list                       show the rules"#, hooks::help_rows())
     )]
     Ignore(IgnoreArgs),
     #[command(
-        about = "Bring checks back for a repository",
-        long_about = "Bring checks back for a repository, wholly or one by one.",
-        after_long_help = r#"The inverse of goh ignore, with the same keys and checks.
-  goh unignore                    every check is back for the current repository
+        about = "Enable built-in checks and actions again",
+        long_about = "Enable built-in checks and actions again for a repository, wholly or one by one.",
+        after_long_help = r#"The inverse of goh ignore, with the same keys and built-ins.
+  goh unignore                    every built-in is back for the current repository
   goh unignore format             only the formatter is back
+  goh unignore tasks              only task closing after commits is back
   goh unignore --folder format    every project under this folder again
   goh unignore --repo "github.com/acme/*"
   goh unignore --project          change the project goh.toml"#
@@ -219,13 +222,13 @@ ARGUMENTS
 SOURCES
   The following sources run in this order. Missing sources are skipped.
 {}
-  Built-in checks belong to the global source and need a repository.
+  Built-in checks and actions belong to the global source and need a repository.
 
 HOOKS
   {}
 
 IGNORE
-  goh ignore rules apply to built-in checks, as in a git hook.
+  goh ignore rules apply to built-in checks and actions, as in a git hook.
 
 EXAMPLES
   goh run pre-commit
@@ -349,7 +352,7 @@ pub(crate) fn run(cli: Cli, app: &AppPaths) -> Result<(), AppError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hooks::Check;
+    use crate::hooks::{Builtin, Check};
     use clap::CommandFactory;
 
     fn comments_help() -> String {
@@ -455,7 +458,7 @@ mod tests {
     }
 
     #[test]
-    fn help_names_come_from_the_check_table() {
+    fn help_names_come_from_the_builtin_table() {
         let mut command = Cli::command();
 
         let ignore = command
@@ -463,8 +466,8 @@ mod tests {
             .unwrap()
             .render_long_help()
             .to_string();
-        for check in Check::ALL {
-            assert!(ignore.contains(check.name()), "{ignore}");
+        for builtin in Builtin::ALL {
+            assert!(ignore.contains(builtin.name()), "{ignore}");
         }
 
         let ascii = command

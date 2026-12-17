@@ -3,7 +3,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use crate::{comments::config, common::AppPaths, error::AppError, git_util};
+use crate::{common::AppPaths, config::read_file, error::AppError, git_util};
 
 pub(crate) mod runner;
 pub(crate) mod sources;
@@ -25,6 +25,7 @@ macro_rules! checks {
 
         impl Check {
             pub(crate) const COUNT: usize = [$( stringify!($variant) ),+].len();
+            #[cfg(test)]
             pub(crate) const ALL: [Self; Self::COUNT] = [$( Self::$variant ),+];
 
             pub(crate) const fn name(self) -> &'static str {
@@ -60,19 +61,6 @@ macro_rules! checks {
                     $( Self::$variant => $run(root, app) ),+
                 }
             }
-
-            pub(crate) fn parse(name: &str) -> Option<Self> {
-                let name = name.trim().to_ascii_lowercase();
-                Self::ALL
-                    .into_iter()
-                    .find(|check| check.name() == name.as_str())
-            }
-
-            pub(crate) fn from_script(file_name: &str) -> Option<Self> {
-                Self::ALL
-                    .into_iter()
-                    .find(|check| check.script_name() == file_name)
-            }
         }
     };
 }
@@ -101,10 +89,119 @@ checks! {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Action {
+    Tasks,
+}
+
+impl Action {
+    pub(crate) const COUNT: usize = 1;
+    #[cfg(test)]
+    pub(crate) const ALL: [Self; Self::COUNT] = [Self::Tasks];
+
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Tasks => "tasks",
+        }
+    }
+
+    pub(crate) const fn script_name(self) -> &'static str {
+        match self {
+            Self::Tasks => "03-tasks.sh",
+        }
+    }
+
+    pub(crate) const fn hook_name(self) -> &'static str {
+        match self {
+            Self::Tasks => "post-commit",
+        }
+    }
+
+    pub(crate) const fn description(self) -> &'static str {
+        match self {
+            Self::Tasks => "close tracker tasks from commit messages",
+        }
+    }
+
+    pub(crate) fn run(self, root: &Path, app: &AppPaths) -> Result<(), AppError> {
+        match self {
+            Self::Tasks => crate::tracker::run(root, app),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Builtin {
+    Check(Check),
+    Action(Action),
+}
+
+impl Builtin {
+    pub(crate) const ALL: [Self; Check::COUNT + Action::COUNT] = [
+        Self::Check(Check::Format),
+        Self::Check(Check::Comments),
+        Self::Check(Check::Ascii),
+        Self::Action(Action::Tasks),
+    ];
+
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Check(check) => check.name(),
+            Self::Action(action) => action.name(),
+        }
+    }
+
+    pub(crate) const fn script_name(self) -> &'static str {
+        match self {
+            Self::Check(check) => check.script_name(),
+            Self::Action(action) => action.script_name(),
+        }
+    }
+
+    pub(crate) const fn hook_name(self) -> &'static str {
+        match self {
+            Self::Check(check) => check.hook_name(),
+            Self::Action(action) => action.hook_name(),
+        }
+    }
+
+    pub(crate) const fn description(self) -> &'static str {
+        match self {
+            Self::Check(check) => check.description(),
+            Self::Action(action) => action.description(),
+        }
+    }
+
+    pub(crate) fn parse(name: &str) -> Option<Self> {
+        let name = name.trim().to_ascii_lowercase();
+        Self::ALL
+            .into_iter()
+            .find(|builtin| builtin.name() == name.as_str())
+    }
+
+    pub(crate) fn from_script(file_name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|builtin| builtin.script_name() == file_name)
+    }
+}
+
+impl From<Check> for Builtin {
+    fn from(check: Check) -> Self {
+        Self::Check(check)
+    }
+}
+
+impl From<Action> for Builtin {
+    fn from(action: Action) -> Self {
+        Self::Action(action)
+    }
+}
+
 pub(crate) fn expected() -> String {
-    Check::ALL
+    Builtin::ALL
         .iter()
-        .map(|check| check.name())
+        .map(|builtin| builtin.name())
         .collect::<Vec<_>>()
         .join(", ")
 }
@@ -114,21 +211,22 @@ pub(crate) fn expected_with_wildcard() -> String {
 }
 
 pub(crate) fn help_rows() -> String {
-    let width = Check::ALL
+    let width = Builtin::ALL
         .iter()
-        .map(|check| check.name().len())
+        .map(|builtin| builtin.name().len())
         .max()
         .unwrap_or(0)
         + 2;
 
-    Check::ALL
+    Builtin::ALL
         .iter()
-        .map(|check| {
+        .map(|builtin| {
             format!(
-                "  {:<width$}{}, {}",
-                check.name(),
-                check.description(),
-                check.script_name()
+                "  {:<width$}{}, {}, {}",
+                builtin.name(),
+                builtin.description(),
+                builtin.hook_name(),
+                builtin.script_name()
             )
         })
         .collect::<Vec<_>>()
@@ -155,7 +253,7 @@ impl HooksConfig {
         let mut config = Self::default();
 
         for path in [global, project].into_iter().flatten() {
-            if let Some(file) = config::read_file(path)?
+            if let Some(file) = read_file(path)?
                 && let Some(hooks) = file.hooks
             {
                 config.apply(hooks, path)?;
@@ -188,31 +286,31 @@ impl HooksConfig {
         Ok(())
     }
 
-    pub(crate) fn is_disabled(&self, repo: &str, path: &str, check: Check) -> bool {
-        if hits(&self.disabled, check) {
+    pub(crate) fn is_disabled(&self, repo: &str, path: &str, builtin: Builtin) -> bool {
+        if hits(&self.disabled, builtin) {
             return true;
         }
 
         self.repos.iter().any(|(pattern, checks)| {
             (crate::ignore::glob_match(pattern, repo) || crate::ignore::glob_match(pattern, path))
-                && hits(checks, check)
+                && hits(checks, builtin)
         })
     }
 }
 
-fn hits(checks: &[String], check: Check) -> bool {
+fn hits(checks: &[String], builtin: Builtin) -> bool {
     checks
         .iter()
-        .any(|item| item == WILDCARD || Check::parse(item) == Some(check))
+        .any(|item| item == WILDCARD || Builtin::parse(item) == Some(builtin))
 }
 
 fn validate(checks: Vec<String>, section: &str, path: &Path) -> Result<Vec<String>, AppError> {
     for item in &checks {
-        if item != WILDCARD && Check::parse(item).is_none() {
+        if item != WILDCARD && Builtin::parse(item).is_none() {
             return Err(AppError::Config {
                 path: path.display().to_string(),
                 message: format!(
-                    "unknown check {item:?} in {section}: expected {}",
+                    "unknown built-in {item:?} in {section}: expected {}",
                     expected_with_wildcard()
                 ),
             });
@@ -223,9 +321,9 @@ fn validate(checks: Vec<String>, section: &str, path: &Path) -> Result<Vec<Strin
 }
 
 pub(crate) fn repo_key(root: &Path) -> String {
-    let remote = git_util::git(root, &["config", "--get", "remote.origin.url"])
+    let remote = git_util::git_config(root, "remote.origin.url")
         .ok()
-        .and_then(|lines| lines.into_iter().next());
+        .flatten();
 
     remote
         .as_deref()
@@ -355,51 +453,84 @@ mod tests {
     }
 
     #[test]
-    fn check_names_round_trip() {
-        assert_eq!(Check::parse("ascii"), Some(Check::Ascii));
-        assert_eq!(Check::parse("Format"), Some(Check::Format));
-        assert_eq!(Check::parse("lint"), None);
-        assert_eq!(Check::from_script("01-comments.sh"), Some(Check::Comments));
-        assert_eq!(Check::from_script("publish.sh"), None);
+    fn builtin_names_round_trip() {
+        assert_eq!(Builtin::parse("ascii"), Some(Builtin::Check(Check::Ascii)));
+        assert_eq!(
+            Builtin::parse("Format"),
+            Some(Builtin::Check(Check::Format))
+        );
+        assert_eq!(
+            Builtin::parse("tasks"),
+            Some(Builtin::Action(Action::Tasks))
+        );
+        assert_eq!(Builtin::parse("lint"), None);
+        assert_eq!(
+            Builtin::from_script("01-comments.sh"),
+            Some(Builtin::Check(Check::Comments))
+        );
+        assert_eq!(
+            Builtin::from_script("03-tasks.sh"),
+            Some(Builtin::Action(Action::Tasks))
+        );
+        assert_eq!(Builtin::from_script("publish.sh"), None);
     }
 
     #[test]
-    fn builtin_names_cover_every_check() {
-        let mut names: Vec<&str> = Check::ALL.into_iter().map(Check::script_name).collect();
-        names.sort_unstable();
-        assert_eq!(names, ["00-format.sh", "01-comments.sh", "02-ascii.sh"]);
+    fn builtin_names_cover_every_check_and_action() {
         for check in Check::ALL {
             assert_eq!(check.hook_name(), "pre-commit");
-            assert_eq!(Check::from_script(check.script_name()), Some(check));
+            assert_eq!(
+                Builtin::from_script(check.script_name()),
+                Some(Builtin::Check(check))
+            );
+        }
+        for action in Action::ALL {
+            assert_eq!(action.hook_name(), "post-commit");
+            assert_eq!(
+                Builtin::from_script(action.script_name()),
+                Some(Builtin::Action(action))
+            );
+        }
+        let names: Vec<&str> = Builtin::ALL.into_iter().map(Builtin::name).collect();
+        for name in ["format", "comments", "ascii", "tasks"] {
+            assert!(names.contains(&name), "{name}");
         }
     }
 
     #[test]
-    fn generated_text_mentions_every_check() {
+    fn generated_text_mentions_every_builtin() {
         let names = expected();
         let wildcard = expected_with_wildcard();
         let rows = help_rows();
 
-        for check in Check::ALL {
-            assert!(names.contains(check.name()), "{}", check.name());
-            assert!(wildcard.contains(check.name()), "{}", check.name());
-            assert!(rows.contains(check.name()), "{}", check.name());
+        for builtin in Builtin::ALL {
+            assert!(names.contains(builtin.name()), "{}", builtin.name());
+            assert!(wildcard.contains(builtin.name()), "{}", builtin.name());
+            assert!(rows.contains(builtin.name()), "{}", builtin.name());
             assert!(
-                rows.contains(check.description()),
+                rows.contains(builtin.description()),
                 "{}",
-                check.description()
+                builtin.description()
             );
             assert!(
-                rows.contains(check.script_name()),
+                rows.contains(builtin.script_name()),
                 "{}",
-                check.script_name()
+                builtin.script_name()
+            );
+            assert!(
+                rows.contains(builtin.hook_name()),
+                "{}",
+                builtin.hook_name()
             );
         }
     }
 
     #[test]
     fn table_order_matches_script_order() {
-        let scripts: Vec<&str> = Check::ALL.iter().map(|check| check.script_name()).collect();
+        let scripts: Vec<&str> = Builtin::ALL
+            .iter()
+            .map(|builtin| builtin.script_name())
+            .collect();
         let mut sorted = scripts.clone();
         sorted.sort_unstable();
 
@@ -414,21 +545,33 @@ mod tests {
         );
         let config = HooksConfig::load(Some(&path), None).unwrap();
 
-        assert!(config.is_disabled("github.com/acme/tool", "C:/repos/tool", Check::Format));
-        assert!(!config.is_disabled("github.com/acme/tool", "C:/repos/tool", Check::Comments));
-        assert!(!config.is_disabled("github.com/other/tool", "C:/repos/tool", Check::Format));
+        assert!(config.is_disabled(
+            "github.com/acme/tool",
+            "C:/repos/tool",
+            Check::Format.into()
+        ));
+        assert!(!config.is_disabled(
+            "github.com/acme/tool",
+            "C:/repos/tool",
+            Check::Comments.into()
+        ));
+        assert!(!config.is_disabled(
+            "github.com/other/tool",
+            "C:/repos/tool",
+            Check::Format.into()
+        ));
     }
 
     #[test]
-    fn wildcard_disables_every_check() {
+    fn wildcard_disables_every_builtin() {
         let path = write(
             "goh-hooks-test-2",
             "[hooks.repos]\n\"github.com/acme/tool\" = [\"*\"]\n",
         );
         let config = HooksConfig::load(Some(&path), None).unwrap();
 
-        for check in [Check::Format, Check::Comments, Check::Ascii] {
-            assert!(config.is_disabled("github.com/acme/tool", "C:/repos/tool", check));
+        for builtin in Builtin::ALL {
+            assert!(config.is_disabled("github.com/acme/tool", "C:/repos/tool", builtin));
         }
     }
 
@@ -438,7 +581,11 @@ mod tests {
         let project = write("goh-hooks-test-4", "[hooks]\ndisabled = []\n");
         let config = HooksConfig::load(Some(&global), Some(&project)).unwrap();
 
-        assert!(!config.is_disabled("github.com/acme/tool", "C:/repos/tool", Check::Format));
+        assert!(!config.is_disabled(
+            "github.com/acme/tool",
+            "C:/repos/tool",
+            Check::Format.into()
+        ));
     }
 
     #[test]
@@ -453,8 +600,16 @@ mod tests {
         );
         let config = HooksConfig::load(Some(&global), Some(&project)).unwrap();
 
-        assert!(config.is_disabled("github.com/acme/tool", "C:/repos/tool", Check::Format));
-        assert!(config.is_disabled("github.com/other/tool", "C:/repos/tool", Check::Comments));
+        assert!(config.is_disabled(
+            "github.com/acme/tool",
+            "C:/repos/tool",
+            Check::Format.into()
+        ));
+        assert!(config.is_disabled(
+            "github.com/other/tool",
+            "C:/repos/tool",
+            Check::Comments.into()
+        ));
     }
 
     #[test]
@@ -480,12 +635,20 @@ mod tests {
         );
         let config = HooksConfig::load(Some(&path), None).unwrap();
 
-        assert!(config.is_disabled("github.com/acme/tool", "C:/work/group/tool", Check::Format));
-        assert!(!config.is_disabled("github.com/acme/tool", "C:/workshop/tool", Check::Format));
+        assert!(config.is_disabled(
+            "github.com/acme/tool",
+            "C:/work/group/tool",
+            Check::Format.into()
+        ));
+        assert!(!config.is_disabled(
+            "github.com/acme/tool",
+            "C:/workshop/tool",
+            Check::Format.into()
+        ));
         assert!(!config.is_disabled(
             "github.com/acme/tool",
             "C:/work/group/tool",
-            Check::Comments
+            Check::Comments.into()
         ));
     }
 

@@ -15,6 +15,7 @@ mod check;
 mod commands;
 mod comments;
 mod common;
+mod config;
 mod conventional;
 mod error;
 mod file_set;
@@ -27,6 +28,7 @@ mod ignore;
 mod permissions;
 mod staging;
 mod syntax;
+mod tracker;
 mod walk;
 
 fn setup() -> Result<AppPaths, AppError> {

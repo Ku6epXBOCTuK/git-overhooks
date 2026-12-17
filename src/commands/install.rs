@@ -6,7 +6,7 @@ use std::{
 use crate::{
     common::{AppPaths, BIN_DIR, GIT_HOOKS, HOOKS_DIR, use_dir, warn_user},
     error::AppError,
-    hooks::Check,
+    hooks::Builtin,
     hooks_path::{self, InstallMode, InstallOutcome},
 };
 use clap::Args;
@@ -25,8 +25,8 @@ pub(super) struct InstallArgs {
 fn remove_legacy_checks(base: &Path) -> Result<(), AppError> {
     for hook in GIT_HOOKS {
         let dir = base.join(HOOKS_DIR).join(format!("{hook}.d"));
-        for check in Check::ALL {
-            let path = dir.join(check.script_name());
+        for builtin in Builtin::ALL {
+            let path = dir.join(builtin.script_name());
             if path.is_file() {
                 info!("Remove legacy check script: {}", path.display());
                 fs::remove_file(path)?;
@@ -183,14 +183,14 @@ exit 127
         let _ = fs::remove_dir_all(&base);
         let dir = base.join(HOOKS_DIR).join("pre-commit.d");
         fs::create_dir_all(&dir).unwrap();
-        for check in Check::ALL {
-            fs::write(dir.join(check.script_name()), "old").unwrap();
+        for builtin in Builtin::ALL {
+            fs::write(dir.join(builtin.script_name()), "old").unwrap();
         }
 
         remove_legacy_checks(&base).unwrap();
 
-        for check in Check::ALL {
-            assert!(!dir.join(check.script_name()).exists());
+        for builtin in Builtin::ALL {
+            assert!(!dir.join(builtin.script_name()).exists());
         }
         let _ = fs::remove_dir_all(&base);
     }

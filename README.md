@@ -11,8 +11,9 @@ there. When a hook fires, goh runs scripts in this order: **global → Husky →
 returns to Git.
 
 Three built-in checks run in `pre-commit`: formatting, comment rules, and the
-ASCII check for tests. Command help and source code describe their behavior. See
-the links below.
+ASCII check for tests. The built-in `tasks` action runs in `post-commit` and
+closes tracker tasks when its endpoint is configured. Command help and source
+code describe their behavior. See the links below.
 
 ## Install
 
@@ -43,7 +44,8 @@ goh auto                     # stage mechanical changes by syntax tree
 goh comments                 # report comment problems
 goh comments --staged        # check staged files only
 goh ascii                    # check test names and messages for ASCII
-goh ignore comments          # disable one check for the current repository
+goh ignore comments          # disable one built-in for the current repository
+goh ignore tasks             # disable tracker task closing in this repository
 goh ignore --list            # show ignore rules
 ```
 
@@ -60,13 +62,57 @@ built from the source code, so it stays in sync with the code.
 - `goh ascii --help`: what the ASCII check covers. Text:
   [`src/commands.rs`](src/commands.rs).
 - `goh ignore --help` and `goh unignore --help`: repository keys, folders,
-  checks. Text: [`src/commands.rs`](src/commands.rs).
+  built-ins. Text: [`src/commands.rs`](src/commands.rs).
 - `goh install --help`, `goh uninstall --help`, `goh check --help`: install,
   remove, diagnose.
 - `goh run --help`: manual hook run, arguments, available sources.
 - `goh commit --help`: conventional header, arguments, hooks, exit code.
 - `goh auto --help`: syntax tree staging rules, fallback, exit code.
-- Hook order and the list of built-in checks: [`src/hooks.rs`](src/hooks.rs).
+- Hook order and the list of built-ins: [`src/hooks.rs`](src/hooks.rs).
+- Tracker task closing: [`src/tracker.rs`](src/tracker.rs).
+
+## Auto-close tracker tasks
+
+The built-in `tasks` action runs in `post-commit` and sends one POST to the
+xboct-log hook endpoint. Set the endpoint in `~/.config/goh/goh.toml` (or in
+`goh.toml` in a repository, which overrides the global value):
+
+```toml
+[tracker]
+url = "http://127.0.0.1:<port>/api/hook"
+```
+
+Use the port of the running xboct-log instance. Without `url` the action is
+disabled and makes no request. `goh ignore tasks` disables it for a repository.
+No token or secret is read by this action.
+
+Mark tasks to close in the commit message with a closing word and full task ids
+or `#NUMBER` references to tasks of the project selected by the remote
+(`closes`, `close`, `fixes`, `fix`, `resolves` or `resolve`; case does not
+matter, a colon is optional, references are separated by commas, spaces or
+`and`):
+
+```text
+feat(parser): handle empty input (closes #3, #4)
+
+Fixes GOH-3, LOG-152 and #5
+```
+
+`#3` is sent as the task number `3` and the server resolves it inside the
+project found by the repository. A plain number without `#` is ignored.
+
+The action reads the message of HEAD and `remote.origin.url`, then posts
+`remote`, `tasks` and `reason = "fixed"` with the header `x-xboct-client: goh`.
+The xboct-log server finds the project by repository, so goh does not know or
+send a project id. Only tasks mentioned after a closing word are closed; plain
+task ids in the message are ignored. A missing `remote.origin.url` is reported
+as a warning. An invalid `goh.toml` stops hook runs as any other configuration
+error.
+
+The action does not fail the commit or stop later `post-commit` scripts. A
+partial failure or unavailable tracker prints a warning with the server error or
+connection error. The task list is sent as one batch, so an unknown task or a
+task from another project is rejected for the whole batch by the server.
 
 ## Auto staging rules
 

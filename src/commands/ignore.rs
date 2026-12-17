@@ -7,12 +7,12 @@ use crate::{
     common::{AppPaths, CONFIG_FILE},
     error::AppError,
     git_util::repo_root,
-    hooks::{self, Check, WILDCARD},
+    hooks::{self, Builtin, WILDCARD},
 };
 
 #[derive(Args, Debug)]
 pub(super) struct IgnoreArgs {
-    #[arg(help = format!("Checks to ignore: {} (default: every check)", hooks::expected()))]
+    #[arg(help = format!("Built-ins to ignore: {} (default: every built-in)", hooks::expected()))]
     pub(crate) checks: Vec<String>,
 
     #[arg(long, conflicts_with_all = ["project", "list", "folder"], help = "Repository key or glob, e.g. github.com/acme/* (default: the current repository)")]
@@ -38,7 +38,7 @@ pub(super) struct IgnoreArgs {
 
 #[derive(Args, Debug)]
 pub(super) struct UnignoreArgs {
-    #[arg(help = format!("Checks to bring back: {} (default: every check)", hooks::expected()))]
+    #[arg(help = format!("Built-ins to enable again: {} (default: every built-in)", hooks::expected()))]
     pub(crate) checks: Vec<String>,
 
     #[arg(long, conflicts_with_all = ["project", "folder"], help = "Repository key or glob, e.g. github.com/acme/* (default: the current repository)")]
@@ -85,7 +85,7 @@ pub(super) fn command_ignore(args: &IgnoreArgs, app: &AppPaths) -> Result<(), Ap
     ignore_in(&path, &key, &checks)?;
 
     if checks.is_empty() {
-        println!("[goh] ignored every check for {key}");
+        println!("[goh] ignored every built-in for {key}");
     } else {
         println!("[goh] ignored {} for {key}", names(&checks));
     }
@@ -112,12 +112,12 @@ pub(super) fn command_unignore(args: &UnignoreArgs, app: &AppPaths) -> Result<()
     let left = unignore_in(&path, &key, &checks)?;
 
     if checks.is_empty() {
-        println!("[goh] {key} is checked again");
+        println!("[goh] {key} has every built-in enabled again");
     } else if left.is_empty() {
-        println!("[goh] {} is checked again for {key}", names(&checks));
+        println!("[goh] {} is enabled again for {key}", names(&checks));
     } else {
         println!(
-            "[goh] {} is checked again for {key}, still ignored: {}",
+            "[goh] {} is enabled again for {key}, still ignored: {}",
             names(&checks),
             names(&left)
         );
@@ -157,13 +157,13 @@ fn target(repo: Option<&str>, kind: TargetKind) -> Result<String, AppError> {
     Ok(hooks::repo_key(&root))
 }
 
-fn parse_checks(names: &[String]) -> Result<Vec<Check>, AppError> {
+fn parse_checks(names: &[String]) -> Result<Vec<Builtin>, AppError> {
     let mut checks = Vec::new();
 
     for name in names {
-        let check = Check::parse(name).ok_or_else(|| {
+        let check = Builtin::parse(name).ok_or_else(|| {
             AppError::Unknown(format!(
-                "unknown check {name:?}: expected {}",
+                "unknown built-in {name:?}: expected {}",
                 hooks::expected()
             ))
         })?;
@@ -175,7 +175,7 @@ fn parse_checks(names: &[String]) -> Result<Vec<Check>, AppError> {
     Ok(checks)
 }
 
-fn names(checks: &[Check]) -> String {
+fn names(checks: &[Builtin]) -> String {
     checks
         .iter()
         .map(|check| check.name())
@@ -274,7 +274,7 @@ fn cleanup(doc: &mut DocumentMut) {
     }
 }
 
-pub(crate) fn ignore_in(path: &Path, key: &str, checks: &[Check]) -> Result<(), AppError> {
+pub(crate) fn ignore_in(path: &Path, key: &str, checks: &[Builtin]) -> Result<(), AppError> {
     let mut doc = read_doc(path)?;
 
     let mut added: Vec<String> = checks
@@ -302,8 +302,8 @@ pub(crate) fn ignore_in(path: &Path, key: &str, checks: &[Check]) -> Result<(), 
 pub(crate) fn unignore_in(
     path: &Path,
     key: &str,
-    checks: &[Check],
-) -> Result<Vec<Check>, AppError> {
+    checks: &[Builtin],
+) -> Result<Vec<Builtin>, AppError> {
     let mut doc = read_doc(path)?;
 
     let existing = existing_repos(&mut doc)
@@ -316,7 +316,7 @@ pub(crate) fn unignore_in(
 
     if !checks.is_empty() && existing.iter().any(|check| check == WILDCARD) {
         return Err(AppError::InvalidArgument(format!(
-            "{key} ignores every check: run `goh unignore` without check names to bring them back"
+            "{key} ignores every built-in: run `goh unignore` without names to enable them again"
         )));
     }
 
@@ -347,7 +347,7 @@ pub(crate) fn unignore_in(
 
     Ok(left
         .iter()
-        .filter_map(|check| Check::parse(check))
+        .filter_map(|check| Builtin::parse(check))
         .collect())
 }
 
@@ -404,6 +404,7 @@ fn list(app: &AppPaths) -> Result<(), AppError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hooks::Check;
     use std::fs;
 
     fn temp(name: &str) -> PathBuf {
@@ -418,7 +419,7 @@ mod tests {
         let path = temp("goh-ignore-write-1");
         fs::write(&path, "[comments]\nmax_lines = 3\n").unwrap();
 
-        ignore_in(&path, "github.com/acme/tool", &[Check::Format]).unwrap();
+        ignore_in(&path, "github.com/acme/tool", &[Check::Format.into()]).unwrap();
 
         let text = fs::read_to_string(&path).unwrap();
         assert!(text.contains("[comments]"), "{text}");
@@ -443,8 +444,8 @@ mod tests {
     #[test]
     fn ignore_merges_with_an_existing_entry() {
         let path = temp("goh-ignore-write-3");
-        ignore_in(&path, "github.com/acme/tool", &[Check::Format]).unwrap();
-        ignore_in(&path, "github.com/acme/tool", &[Check::Comments]).unwrap();
+        ignore_in(&path, "github.com/acme/tool", &[Check::Format.into()]).unwrap();
+        ignore_in(&path, "github.com/acme/tool", &[Check::Comments.into()]).unwrap();
 
         let doc = read_doc(&path).unwrap();
         let repos = doc["hooks"]["repos"].as_table().unwrap();
@@ -460,12 +461,12 @@ mod tests {
         ignore_in(
             &path,
             "github.com/acme/tool",
-            &[Check::Format, Check::Comments],
+            &[Check::Format.into(), Check::Comments.into()],
         )
         .unwrap();
 
-        let left = unignore_in(&path, "github.com/acme/tool", &[Check::Format]).unwrap();
-        assert_eq!(left, vec![Check::Comments]);
+        let left = unignore_in(&path, "github.com/acme/tool", &[Check::Format.into()]).unwrap();
+        assert_eq!(left, vec![Builtin::from(Check::Comments)]);
 
         let doc = read_doc(&path).unwrap();
         let repos = doc["hooks"]["repos"].as_table().unwrap();
@@ -490,8 +491,8 @@ mod tests {
         let path = temp("goh-ignore-write-9");
         ignore_in(&path, "github.com/acme/tool", &[]).unwrap();
 
-        let err = unignore_in(&path, "github.com/acme/tool", &[Check::Format]).unwrap_err();
-        assert!(err.to_string().contains("without check names"), "{err}");
+        let err = unignore_in(&path, "github.com/acme/tool", &[Check::Format.into()]).unwrap_err();
+        assert!(err.to_string().contains("without names"), "{err}");
 
         let doc = read_doc(&path).unwrap();
         let repos = doc["hooks"]["repos"].as_table().unwrap();
@@ -520,12 +521,12 @@ mod tests {
         fs::create_dir_all(&folder).unwrap();
         let key = hooks::folder_key(&folder).unwrap();
 
-        ignore_in(&path, &key, &[Check::Format]).unwrap();
+        ignore_in(&path, &key, &[Check::Format.into()]).unwrap();
         let doc = read_doc(&path).unwrap();
         let repos = doc["hooks"]["repos"].as_table().unwrap();
         assert_eq!(values(repos.get(&key).unwrap()), vec!["format"]);
 
-        unignore_in(&path, &key, &[Check::Format]).unwrap();
+        unignore_in(&path, &key, &[Check::Format.into()]).unwrap();
         assert!(read_doc(&path).unwrap().get("hooks").is_none());
 
         let _ = fs::remove_dir_all(&folder);
@@ -536,5 +537,13 @@ mod tests {
         let key = target(None, TargetKind::Folder).unwrap();
         assert!(key.ends_with("/*"), "{key}");
         assert!(!key.contains('\\'), "{key}");
+    }
+
+    #[test]
+    fn ignore_accepts_the_tasks_action() {
+        assert_eq!(
+            parse_checks(&["tasks".to_string()]).unwrap(),
+            vec![Builtin::Action(crate::hooks::Action::Tasks)]
+        );
     }
 }

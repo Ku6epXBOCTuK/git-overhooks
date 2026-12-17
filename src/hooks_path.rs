@@ -290,7 +290,7 @@ fn save_previous_at(config: &Path, path: &Path) -> Result<(), AppError> {
 }
 
 fn read_previous_at(config: &Path) -> Result<Option<PathBuf>, AppError> {
-    let Some(file) = crate::comments::config::read_file(config)? else {
+    let Some(file) = crate::config::read_file(config)? else {
         return Ok(None);
     };
 

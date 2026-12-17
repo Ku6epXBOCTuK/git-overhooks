@@ -12,7 +12,7 @@ use crate::{
     common::{AppPaths, warn_user},
     error::{AppError, FailureCode},
     hooks::{
-        self, Check, HooksConfig,
+        self, Builtin, HooksConfig,
         sources::{HookPaths, HookSource},
     },
 };
@@ -31,7 +31,7 @@ struct RepoContext {
 
 enum Step {
     Builtin {
-        check: Check,
+        builtin: Builtin,
         repo: Arc<RepoContext>,
     },
     Script {
@@ -41,7 +41,7 @@ enum Step {
 }
 
 enum Pending {
-    Builtin { check: Check, root: PathBuf },
+    Builtin { builtin: Builtin, root: PathBuf },
     Script(PathBuf),
 }
 
@@ -106,22 +106,22 @@ fn file_name(path: &Path) -> String {
 /// NOTE: built-ins are keyed by their script names and share the sort order
 /// with user scripts; files with those names are leftovers from old installs.
 fn merge_dir(
-    builtins: impl IntoIterator<Item = (Check, PathBuf)>,
+    builtins: impl IntoIterator<Item = (Builtin, PathBuf)>,
     scripts: impl IntoIterator<Item = PathBuf>,
 ) -> Vec<Pending> {
     let mut named: Vec<(String, Pending)> = builtins
         .into_iter()
-        .map(|(check, root)| {
+        .map(|(builtin, root)| {
             (
-                check.script_name().to_string(),
-                Pending::Builtin { check, root },
+                builtin.script_name().to_string(),
+                Pending::Builtin { builtin, root },
             )
         })
         .collect();
 
     for path in scripts {
         let name = file_name(&path);
-        if Check::from_script(&name).is_some() {
+        if Builtin::from_script(&name).is_some() {
             continue;
         }
         named.push((name, Pending::Script(path)));
@@ -136,8 +136,8 @@ fn materialize(
     app: &AppPaths,
 ) -> Result<Step, AppError> {
     match pending {
-        Pending::Builtin { check, root } => Ok(Step::Builtin {
-            check,
+        Pending::Builtin { builtin, root } => Ok(Step::Builtin {
+            builtin,
             repo: resources.repo(&root, app)?,
         }),
         Pending::Script(path) => Ok(Step::Script {
@@ -155,10 +155,10 @@ fn collect_steps(paths: &HookPaths, hook: &str, app: &AppPaths) -> Result<Vec<St
         match source {
             HookSource::GlobalDir(dir) => {
                 let builtins = paths.root.as_deref().into_iter().flat_map(|root| {
-                    Check::ALL
+                    Builtin::ALL
                         .into_iter()
-                        .filter(|check| check.hook_name() == hook)
-                        .map(move |check| (check, root.to_path_buf()))
+                        .filter(|builtin| builtin.hook_name() == hook)
+                        .map(move |builtin| (builtin, root.to_path_buf()))
                 });
                 for pending in merge_dir(builtins, list_sorted_files(&dir)) {
                     steps.push(materialize(pending, &mut resources, app)?);
@@ -265,13 +265,20 @@ pub(crate) fn run(
 
     for step in steps {
         match step {
-            Step::Builtin { check, repo } => {
-                if repo.config.is_disabled(&repo.key, &repo.path, check) {
-                    debug!("Ignore {} for {}", check.name(), repo.key);
-                    warn_user(format!("{}: ignored", check.name()));
+            Step::Builtin { builtin, repo } => {
+                if repo.config.is_disabled(&repo.key, &repo.path, builtin) {
+                    debug!("Ignore {} for {}", builtin.name(), repo.key);
+                    warn_user(format!("{}: ignored", builtin.name()));
                     continue;
                 }
-                check.run(&repo.root, app)?;
+                match builtin {
+                    Builtin::Check(check) => check.run(&repo.root, app)?,
+                    Builtin::Action(action) => {
+                        if let Err(err) = action.run(&repo.root, app) {
+                            warn_user(format!("{}: {err}", action.name()));
+                        }
+                    }
+                }
             }
             Step::Script { path, shell } => {
                 warn_if_not_executable(&path);

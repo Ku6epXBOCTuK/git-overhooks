@@ -74,6 +74,27 @@ pub(crate) fn git_z(root: &Path, args: &[&str]) -> Result<Vec<String>, AppError>
         .collect())
 }
 
+pub(crate) fn git_config(root: &Path, key: &str) -> Result<Option<String>, AppError> {
+    let args = ["config", "--get", key];
+    let output = command(root, &args)
+        .output()
+        .map_err(|err| git_error(&git_command(&args), err.to_string()))?;
+
+    match output.status.code() {
+        Some(0) => {
+            let value = String::from_utf8_lossy(&output.stdout);
+            let value = value.trim();
+            if value.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(value.to_string()))
+            }
+        }
+        Some(1) => Ok(None),
+        _ => Err(git_failed(&args, output.status, &output.stderr)),
+    }
+}
+
 pub(crate) fn git_bytes(root: &Path, args: &[&str]) -> Result<Vec<u8>, AppError> {
     let output = command(root, args)
         .output()
