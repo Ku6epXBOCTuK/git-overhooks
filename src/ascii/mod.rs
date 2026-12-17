@@ -1,6 +1,12 @@
 use std::path::Path;
 
-use crate::{check, error::AppError, file_set, syntax::Language};
+use crate::{
+    check,
+    error::{AppError, FailureCode},
+    file_set,
+    git_util::SourceOrigin,
+    syntax::Language,
+};
 
 pub mod js;
 pub mod rs;
@@ -91,12 +97,15 @@ pub fn print_report(findings: &[Finding], broken: &[String], skipped: &[String])
 }
 
 pub fn scan(root: &Path, selection: &file_set::Selection) -> Result<ScanResult, AppError> {
-    let (findings, broken, _) = check::scan_files(
+    let scan_mode = match selection.origin {
+        SourceOrigin::Index => check::ScanMode::Index,
+        SourceOrigin::Worktree => check::ScanMode::Worktree,
+    };
+    let outcome = check::scan_files(
         root,
         &selection.files,
         &selection.ignores,
-        selection.origin,
-        false,
+        scan_mode,
         |file, language, source| {
             // NOTE: the check never rewrites anything, non-ascii is reported
             // and left for the author to fix.
@@ -104,7 +113,11 @@ pub fn scan(root: &Path, selection: &file_set::Selection) -> Result<ScanResult, 
         },
     )?;
 
-    Ok((findings, broken, selection.skipped.clone()))
+    Ok((
+        outcome.findings,
+        outcome.broken_encoding,
+        selection.skipped.clone(),
+    ))
 }
 
 pub fn hook(root: &Path) -> Result<(), AppError> {
@@ -113,7 +126,7 @@ pub fn hook(root: &Path) -> Result<(), AppError> {
     print_report(&findings, &broken, &skipped);
 
     if !findings.is_empty() || !broken.is_empty() {
-        return Err(AppError::HookFailed(1));
+        return Err(AppError::HookFailed(FailureCode::GENERIC));
     }
 
     Ok(())

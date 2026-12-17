@@ -1,5 +1,7 @@
+use std::fmt;
+use std::num::NonZeroU8;
 use std::path::PathBuf;
-use std::process::{ExitCode, Termination};
+use std::process::{ExitCode, ExitStatus, Termination};
 use thiserror::Error;
 
 #[derive(Error, Debug)]
@@ -51,10 +53,10 @@ pub enum AppError {
     ShNotFound,
 
     #[error("Hook failed with exit code {0}")]
-    HookFailed(i32),
+    HookFailed(FailureCode),
 
     #[error("git commit failed with exit code {0}")]
-    CommitFailed(i32),
+    CommitFailed(FailureCode),
 
     #[error("Invalid config file {path}: {message}")]
     Config { path: String, message: String },
@@ -69,39 +71,64 @@ pub(crate) enum AppExitCode {
     InternalError = 12,
 }
 
-impl From<AppError> for AppExitCode {
-    fn from(err: AppError) -> Self {
-        match err {
-            AppError::Io(_)
-            | AppError::Access { .. }
-            | AppError::Unknown(_)
-            | AppError::InvalidArgument(_)
-            | AppError::HookFailed(_)
-            | AppError::CommitFailed(_)
-            | AppError::HooksPathBinMissing(_)
-            | AppError::Config { .. } => AppExitCode::UnknownError,
-            AppError::HooksPathMissing | AppError::HooksPathDrift { .. } => {
-                AppExitCode::HooksPathDrift
-            }
-            AppError::GitFailed { .. }
-            | AppError::GitConfig { .. }
-            | AppError::ShNotFound
-            | AppError::NotAGitRepository => AppExitCode::GitError,
-            AppError::HomeNotFound => AppExitCode::HomeNotFound,
-            AppError::InternalError => AppExitCode::InternalError,
-        }
-    }
-}
-
 impl From<AppExitCode> for ExitCode {
     fn from(code: AppExitCode) -> Self {
         ExitCode::from(code as u8)
     }
 }
 
-impl From<AppError> for ExitCode {
-    fn from(err: AppError) -> Self {
-        AppExitCode::from(err).into()
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FailureCode(NonZeroU8);
+
+impl FailureCode {
+    pub const GENERIC: Self = Self(NonZeroU8::MIN);
+
+    pub fn from_status(status: &ExitStatus) -> Self {
+        Self::from_code(status.code())
+    }
+
+    fn from_code(code: Option<i32>) -> Self {
+        let code = code.map_or(1, |code| u8::try_from(code).unwrap_or(u8::MAX));
+        Self(NonZeroU8::new(code).unwrap_or(Self::GENERIC.0))
+    }
+
+    pub fn get(self) -> u8 {
+        self.0.get()
+    }
+}
+
+impl fmt::Display for FailureCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)
+    }
+}
+
+impl From<FailureCode> for ExitCode {
+    fn from(code: FailureCode) -> Self {
+        ExitCode::from(code.get())
+    }
+}
+
+impl AppError {
+    fn exit_code(&self) -> ExitCode {
+        match self {
+            Self::HookFailed(code) | Self::CommitFailed(code) => ExitCode::from(*code),
+            Self::HooksPathMissing | Self::HooksPathDrift { .. } => {
+                ExitCode::from(AppExitCode::HooksPathDrift)
+            }
+            Self::GitFailed { .. }
+            | Self::GitConfig { .. }
+            | Self::ShNotFound
+            | Self::NotAGitRepository => ExitCode::from(AppExitCode::GitError),
+            Self::HomeNotFound => ExitCode::from(AppExitCode::HomeNotFound),
+            Self::InternalError => ExitCode::from(AppExitCode::InternalError),
+            Self::Io(_)
+            | Self::Access { .. }
+            | Self::Unknown(_)
+            | Self::InvalidArgument(_)
+            | Self::HooksPathBinMissing(_)
+            | Self::Config { .. } => ExitCode::from(AppExitCode::UnknownError),
+        }
     }
 }
 
@@ -113,28 +140,39 @@ impl From<Result<(), AppError>> for Exit {
     }
 }
 
-fn propagate_code(code: i32) -> ExitCode {
-    let code = if code < 0 {
-        0
-    } else {
-        u8::try_from(code).unwrap_or(u8::MAX)
-    };
-    ExitCode::from(code)
-}
-
 impl Termination for Exit {
     fn report(self) -> ExitCode {
         match self.0 {
             Ok(()) => ExitCode::SUCCESS,
-            Err(AppError::HookFailed(code) | AppError::CommitFailed(code)) => propagate_code(code),
-            Err(err @ (AppError::HooksPathMissing | AppError::HooksPathDrift { .. })) => {
-                eprintln!("{err}");
-                ExitCode::from(AppExitCode::HooksPathDrift)
-            }
             Err(err) => {
-                eprintln!("Error: {err}");
-                ExitCode::from(err)
+                match &err {
+                    AppError::HookFailed(_) | AppError::CommitFailed(_) => {}
+                    AppError::HooksPathMissing | AppError::HooksPathDrift { .. } => {
+                        eprintln!("{err}");
+                    }
+                    _ => eprintln!("Error: {err}"),
+                }
+                err.exit_code()
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failure_code_is_never_zero() {
+        for code in [None, Some(0), Some(-1), Some(300)] {
+            assert_ne!(FailureCode::from_code(code).get(), 0, "{code:?}");
+        }
+    }
+
+    #[test]
+    fn failure_code_keeps_valid_status() {
+        assert_eq!(FailureCode::from_code(Some(7)).get(), 7);
+        assert_eq!(FailureCode::from_code(Some(300)).get(), u8::MAX);
+        assert_eq!(FailureCode::from_code(None).get(), 1);
     }
 }

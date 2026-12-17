@@ -90,6 +90,20 @@ fn looks_binary(bytes: &[u8]) -> bool {
     control * 100 > head.len()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScanMode {
+    Index,
+    Worktree,
+    Rewrite,
+}
+
+#[derive(Debug)]
+pub struct ScanOutcome<T> {
+    pub findings: Vec<T>,
+    pub broken_encoding: Vec<String>,
+    pub rewritten_files: usize,
+}
+
 /// NOTE: the shared per-file loop skips ignored paths and reads the source;
 /// the caller makes findings and rewrites. Broken encoding comes back by path,
 /// so the caller decides how it fails.
@@ -97,13 +111,16 @@ pub fn scan_files<T>(
     root: &Path,
     files: &[String],
     ignores: &Ignores,
-    origin: git_util::SourceOrigin,
-    write: bool,
+    mode: ScanMode,
     mut check: impl FnMut(&str, Language, &str) -> (Option<String>, Vec<T>),
-) -> Result<(Vec<T>, Vec<String>, usize), AppError> {
+) -> Result<ScanOutcome<T>, AppError> {
+    let origin = match mode {
+        ScanMode::Index => git_util::SourceOrigin::Index,
+        ScanMode::Worktree | ScanMode::Rewrite => git_util::SourceOrigin::Worktree,
+    };
     let mut findings = Vec::new();
     let mut broken_encoding = Vec::new();
-    let mut changed_files = 0;
+    let mut rewritten_files = 0;
 
     for file in files {
         if ignores.matches(file) {
@@ -131,20 +148,21 @@ pub fn scan_files<T>(
         };
 
         let (output, mut found) = check(file, language, &source);
-
-        if output.is_some() {
-            changed_files += 1;
-        }
         findings.append(&mut found);
 
         if let Some(output) = output
-            && write
+            && mode == ScanMode::Rewrite
         {
             std::fs::write(&path, output)?;
+            rewritten_files += 1;
         }
     }
 
-    Ok((findings, broken_encoding, changed_files))
+    Ok(ScanOutcome {
+        findings,
+        broken_encoding,
+        rewritten_files,
+    })
 }
 
 #[cfg(test)]
@@ -193,18 +211,70 @@ mod tests {
             "video.ts".to_string(),
             "good.rs".to_string(),
         ];
-        let (findings, broken, _) = scan_files(
+        let outcome = scan_files(
             &root,
             &files,
             &empty_ignores(&root),
-            git_util::SourceOrigin::Worktree,
-            false,
+            ScanMode::Worktree,
             |file, _, _| (None, vec![file.to_string()]),
         )
         .unwrap();
 
-        assert_eq!(findings, vec!["good.rs".to_string()]);
-        assert_eq!(broken, vec!["broken.rs".to_string()]);
+        assert_eq!(outcome.findings, vec!["good.rs".to_string()]);
+        assert_eq!(outcome.broken_encoding, vec!["broken.rs".to_string()]);
+        assert_eq!(outcome.rewritten_files, 0);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scan_does_not_count_unwritten_changes() {
+        let root = std::env::temp_dir().join(format!("goh-check-unwritten-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("good.rs"), "// NOTE: keep\n").unwrap();
+
+        let files = vec!["good.rs".to_string()];
+        let outcome = scan_files::<String>(
+            &root,
+            &files,
+            &empty_ignores(&root),
+            ScanMode::Worktree,
+            |_, _, _| (Some("// NOTE: changed\n".to_string()), Vec::new()),
+        )
+        .unwrap();
+
+        assert_eq!(outcome.rewritten_files, 0);
+        assert_eq!(
+            std::fs::read_to_string(root.join("good.rs")).unwrap(),
+            "// NOTE: keep\n"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rewrite_counts_written_files() {
+        let root = std::env::temp_dir().join(format!("goh-check-rewrite-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("good.rs"), "// NOTE: keep\n").unwrap();
+
+        let files = vec!["good.rs".to_string()];
+        let outcome = scan_files::<String>(
+            &root,
+            &files,
+            &empty_ignores(&root),
+            ScanMode::Rewrite,
+            |_, _, _| (Some("// NOTE: changed\n".to_string()), Vec::new()),
+        )
+        .unwrap();
+
+        assert_eq!(outcome.rewritten_files, 1);
+        assert_eq!(
+            std::fs::read_to_string(root.join("good.rs")).unwrap(),
+            "// NOTE: changed\n"
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -216,17 +286,16 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
 
         let files = vec!["missing.rs".to_string()];
-        let (findings, broken, _) = scan_files::<String>(
+        let outcome = scan_files::<String>(
             &root,
             &files,
             &empty_ignores(&root),
-            git_util::SourceOrigin::Worktree,
-            false,
+            ScanMode::Worktree,
             |_, _, _| (None, Vec::new()),
         )
         .unwrap();
-        assert_eq!(findings, Vec::<String>::new());
-        assert_eq!(broken, Vec::<String>::new());
+        assert_eq!(outcome.findings, Vec::<String>::new());
+        assert_eq!(outcome.broken_encoding, Vec::<String>::new());
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -263,8 +332,7 @@ mod tests {
             &root,
             &files,
             &empty_ignores(&root),
-            git_util::SourceOrigin::Index,
-            false,
+            ScanMode::Index,
             |_, _, _| (None, Vec::new()),
         )
         .unwrap_err();

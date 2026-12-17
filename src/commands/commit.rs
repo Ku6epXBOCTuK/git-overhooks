@@ -2,7 +2,7 @@ use clap::{Args, ValueEnum};
 
 use crate::{
     conventional,
-    error::AppError,
+    error::{AppError, FailureCode},
     git_util::{RepoPaths, git_status},
 };
 
@@ -72,7 +72,7 @@ pub fn command_commit(args: &CommitArgs) -> Result<(), AppError> {
 
     let status = git_status(&paths.root, &git_args)?;
     if !status.success() {
-        return Err(AppError::CommitFailed(status.code().unwrap_or(1)));
+        return Err(AppError::CommitFailed(FailureCode::from_status(&status)));
     }
     Ok(())
 }

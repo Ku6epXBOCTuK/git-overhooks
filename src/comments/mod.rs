@@ -6,7 +6,12 @@ pub mod strings;
 
 use std::path::Path;
 
-use crate::{check, error::AppError, file_set};
+use crate::{
+    check,
+    error::{AppError, FailureCode},
+    file_set,
+    git_util::SourceOrigin,
+};
 
 use config::CommentConfig;
 use parser::{CommentKind, Syntax};
@@ -25,9 +30,27 @@ pub struct Report {
     pub findings: Vec<Finding>,
     // NOTE: Files with a known text extension that are not valid UTF-8.
     pub broken_encoding: Vec<String>,
-    pub changed_files: usize,
+    pub rewritten_files: usize,
     pub keywords: Vec<String>,
     pub skipped_repositories: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Report,
+    PreviewRemove,
+    Rewrite,
+    RewriteRemove,
+}
+
+impl Mode {
+    fn rewrites(self) -> bool {
+        matches!(self, Self::Rewrite | Self::RewriteRemove)
+    }
+
+    fn removes(self) -> bool {
+        matches!(self, Self::PreviewRemove | Self::RewriteRemove)
+    }
 }
 
 impl Report {
@@ -36,7 +59,7 @@ impl Report {
     }
 }
 
-pub fn process_source(
+fn process_source(
     source: &str,
     file: &str,
     syntax: &Syntax,
@@ -132,22 +155,17 @@ pub fn load_config(root: &Path) -> Result<CommentConfig, AppError> {
     CommentConfig::load(global.as_deref(), Some(&project))
 }
 
-pub fn run(
-    root: &Path,
-    selection: &file_set::Selection,
-    write: bool,
-    remove: bool,
-) -> Result<Report, AppError> {
+pub fn run(root: &Path, selection: &file_set::Selection, mode: Mode) -> Result<Report, AppError> {
     let config = load_config(root)?;
-    run_with(root, selection, &config, write, remove)
+    run_with(root, selection, &config, mode)
 }
 
 pub fn hook(root: &Path) -> Result<(), AppError> {
     let selection = file_set::collect(root, file_set::Mode::Staged)?;
-    let report = run(root, &selection, false, false)?;
-    print_report(&report, false, false);
+    let report = run(root, &selection, Mode::Report)?;
+    print_report(&report, Mode::Report);
     if report.failed() {
-        return Err(AppError::HookFailed(1));
+        return Err(AppError::HookFailed(FailureCode::GENERIC));
     }
     Ok(())
 }
@@ -156,25 +174,33 @@ fn run_with(
     root: &Path,
     selection: &file_set::Selection,
     config: &CommentConfig,
-    write: bool,
-    remove: bool,
+    mode: Mode,
 ) -> Result<Report, AppError> {
-    let (findings, broken_encoding, changed_files) = check::scan_files(
+    let scan_mode = match (selection.origin, mode) {
+        (SourceOrigin::Index, Mode::Rewrite | Mode::RewriteRemove) => {
+            return Err(AppError::InvalidArgument(
+                "--write cannot be used with --staged: it rewrites working tree files".to_string(),
+            ));
+        }
+        (SourceOrigin::Index, Mode::Report | Mode::PreviewRemove) => check::ScanMode::Index,
+        (SourceOrigin::Worktree, Mode::Rewrite | Mode::RewriteRemove) => check::ScanMode::Rewrite,
+        (SourceOrigin::Worktree, Mode::Report | Mode::PreviewRemove) => check::ScanMode::Worktree,
+    };
+    let outcome = check::scan_files(
         root,
         &selection.files,
         &selection.ignores,
-        selection.origin,
-        write,
+        scan_mode,
         |file, language, source| {
             let syntax = parser::syntax_for(language);
-            process_source(source, file, &syntax, config, remove)
+            process_source(source, file, &syntax, config, mode.removes())
         },
     )?;
 
     Ok(Report {
-        findings,
-        broken_encoding,
-        changed_files,
+        findings: outcome.findings,
+        broken_encoding: outcome.broken_encoding,
+        rewritten_files: outcome.rewritten_files,
         keywords: config
             .keywords
             .iter()
@@ -200,15 +226,13 @@ fn expected_keywords(keywords: &[String]) -> String {
     }
 }
 
-fn describe(finding: &Finding, expected: &str, write: bool, remove: bool) -> String {
+fn describe(finding: &Finding, expected: &str, mode: Mode) -> String {
     match &finding.action {
         Action::NoKeyword => {
-            let outcome = if write && remove {
-                "the whole block was removed"
-            } else if remove {
-                "the whole block would be removed"
-            } else {
-                "the block is kept, removal needs --remove"
+            let outcome = match mode {
+                Mode::RewriteRemove => "the whole block was removed",
+                Mode::PreviewRemove => "the whole block would be removed",
+                Mode::Report | Mode::Rewrite => "the block is kept, removal needs --remove",
             };
             format!(
                 "no keyword at the start of the comment: expected {expected} - {outcome}; docs need a signal: `name`, # Heading, code, link or @tag"
@@ -220,7 +244,7 @@ fn describe(finding: &Finding, expected: &str, write: bool, remove: bool) -> Str
             format!("keyword normalized: '{original}' -> '{canonical}'")
         }
         Action::Truncated { lines, max } => {
-            let outcome = if write {
+            let outcome = if mode.rewrites() {
                 format!("cut to {max} lines")
             } else {
                 format!("will be cut to {max} lines")
@@ -239,7 +263,7 @@ fn describe(finding: &Finding, expected: &str, write: bool, remove: bool) -> Str
     }
 }
 
-pub fn print_report(report: &Report, write: bool, remove: bool) {
+pub fn print_report(report: &Report, mode: Mode) {
     let issues = report.findings.len() + report.broken_encoding.len();
     if issues == 0 {
         println!("[goh] comments: ok");
@@ -248,9 +272,10 @@ pub fn print_report(report: &Report, write: bool, remove: bool) {
     }
 
     let expected = expected_keywords(&report.keywords);
+    let write = mode.rewrites();
 
     for finding in &report.findings {
-        let message = describe(finding, &expected, write, remove);
+        let message = describe(finding, &expected, mode);
         println!("[goh] {}:{}: {message}", finding.file, finding.line);
     }
 
@@ -266,10 +291,10 @@ pub fn print_report(report: &Report, write: bool, remove: bool) {
         return;
     }
 
-    if report.changed_files > 0 {
+    if report.rewritten_files > 0 {
         println!(
             "[goh] {} file(s) rewritten in the working tree. Nothing was staged: review with git diff, stage and commit again.",
-            report.changed_files
+            report.rewritten_files
         );
     }
     println!("[goh] Commit aborted: nothing was staged, review with git diff.");
@@ -344,8 +369,7 @@ mod tests {
         let report = comments::run(
             &root,
             &selection(&root, "broken.rs", crate::git_util::SourceOrigin::Worktree),
-            false,
-            false,
+            Mode::Report,
         )
         .unwrap();
         assert_eq!(report.broken_encoding, vec!["broken.rs".to_string()]);
@@ -437,11 +461,11 @@ mod tests {
             original: None,
         };
         assert_eq!(
-            describe(&finding(Some("NOTE".to_string())), "NOTE:", false, false),
+            describe(&finding(Some("NOTE".to_string())), "NOTE:", Mode::Report),
             "non-ascii characters in comment (keyword NOTE)"
         );
         assert_eq!(
-            describe(&finding(None), "NOTE:", false, false),
+            describe(&finding(None), "NOTE:", Mode::Report),
             "non-ascii characters in comment"
         );
     }
@@ -565,14 +589,13 @@ mod tests {
         assert!(staged.contains("// just a comment"));
         assert!(!staged.contains("// NOTE: keep"));
 
-        // NOTE: run() with staged=true must report the staged comment, not the worktree
-        // NOTE. The NOTE comment is not even listed, and the staged "just a
-        // comment" would be reported as removed.
+        // NOTE: run() with Mode::Report must report the staged comment, not the
+        // worktree NOTE. The NOTE comment is not even listed, and the staged
+        // "just a comment" would be reported as removed.
         let report = comments::run(
             &root,
             &selection(&root, "foo.rs", crate::git_util::SourceOrigin::Index),
-            false,
-            false,
+            Mode::Report,
         )
         .unwrap();
         assert_eq!(report.findings.len(), 1);
@@ -595,8 +618,7 @@ mod tests {
         let message = describe(
             &finding(Action::Normalized, Some("TODO"), Some("todo")),
             "NOTE:, TODO: or FIXME:",
-            false,
-            false,
+            Mode::Report,
         );
         assert!(message.contains("'todo'"), "{message}");
         assert!(message.contains("'TODO'"), "{message}");
@@ -767,11 +789,10 @@ mod tests {
         let report = comments::run(
             &root,
             &selection(&root, "a.rs", crate::git_util::SourceOrigin::Worktree),
-            true,
-            false,
+            Mode::Rewrite,
         )
         .unwrap();
-        assert_eq!(report.changed_files, 1);
+        assert_eq!(report.rewritten_files, 1);
         assert_eq!(report.findings.len(), 1);
         let written = std::fs::read_to_string(&file).unwrap();
         assert!(written.contains("// NOTE: [cut] one"), "{written}");

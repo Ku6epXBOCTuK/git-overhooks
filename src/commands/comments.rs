@@ -1,4 +1,9 @@
-use crate::{comments, error::AppError, file_set, git_util::repo_root};
+use crate::{
+    comments,
+    error::{AppError, FailureCode},
+    file_set,
+    git_util::repo_root,
+};
 use clap::Args;
 
 #[derive(Args, Debug)]
@@ -23,6 +28,17 @@ pub struct WriteOptions {
         help = "Allow removing comments that have no keyword (applied together with --write)"
     )]
     remove: bool,
+}
+
+impl WriteOptions {
+    fn mode(&self) -> comments::Mode {
+        match (self.write, self.remove) {
+            (false, false) => comments::Mode::Report,
+            (false, true) => comments::Mode::PreviewRemove,
+            (true, false) => comments::Mode::Rewrite,
+            (true, true) => comments::Mode::RewriteRemove,
+        }
+    }
 }
 
 pub const LONG_ABOUT: &str = "Enforce comment rules: keyword, length, ascii.";
@@ -64,18 +80,14 @@ fn format_extension_row(marker: &str, extensions: &[&str]) -> String {
 }
 
 pub fn command_comments(args: &CommentsArgs) -> Result<(), AppError> {
-    if args.files.mode() == file_set::Mode::Staged && args.write.write {
-        return Err(AppError::InvalidArgument(
-            "--write cannot be used with --staged: it rewrites working tree files".to_string(),
-        ));
-    }
     let root = repo_root()?;
     let selection = file_set::collect(&root, args.files.mode())?;
-    let report = comments::run(&root, &selection, args.write.write, args.write.remove)?;
-    comments::print_report(&report, args.write.write, args.write.remove);
+    let mode = args.write.mode();
+    let report = comments::run(&root, &selection, mode)?;
+    comments::print_report(&report, mode);
 
     if report.failed() {
-        return Err(AppError::HookFailed(1));
+        return Err(AppError::HookFailed(FailureCode::GENERIC));
     }
 
     Ok(())

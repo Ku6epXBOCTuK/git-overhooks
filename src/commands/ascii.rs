@@ -1,4 +1,9 @@
-use crate::{ascii, error::AppError, file_set, git_util::repo_root};
+use crate::{
+    ascii,
+    error::{AppError, FailureCode},
+    file_set,
+    git_util::repo_root,
+};
 use clap::Args;
 
 #[derive(Args, Debug)]
@@ -14,7 +19,7 @@ pub fn command_ascii(args: &AsciiArgs) -> Result<(), AppError> {
     ascii::print_report(&findings, &broken, &skipped);
 
     if !findings.is_empty() || !broken.is_empty() {
-        return Err(AppError::HookFailed(1));
+        return Err(AppError::HookFailed(FailureCode::GENERIC));
     }
 
     Ok(())
@@ -48,7 +53,8 @@ mod tests {
 
         set_app_dir("goh-comments-app");
 
-        let report = comments::run(&root, &selection(&root, &["a.rs"]), false, false).unwrap();
+        let report =
+            comments::run(&root, &selection(&root, &["a.rs"]), comments::Mode::Report).unwrap();
         assert_eq!(report.findings.len(), 1);
         assert!(matches!(
             report.findings[0].action,

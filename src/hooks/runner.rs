@@ -3,22 +3,23 @@ use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
+    sync::Arc,
 };
 
 use tracing::{debug, info};
 
 use crate::{
     common::warn_user,
-    error::AppError,
+    error::{AppError, FailureCode},
     hooks::{
         self, Check, HooksConfig,
         sources::{HookPaths, HookSource},
     },
 };
 
-enum Step {
-    Builtin(Check),
-    Script(PathBuf),
+struct Shell {
+    sh: PathBuf,
+    goh_bin: PathBuf,
 }
 
 struct RepoContext {
@@ -26,6 +27,51 @@ struct RepoContext {
     config: HooksConfig,
     key: String,
     path: String,
+}
+
+enum Step {
+    Builtin {
+        check: Check,
+        repo: Arc<RepoContext>,
+    },
+    Script {
+        path: PathBuf,
+        shell: Arc<Shell>,
+    },
+}
+
+enum Pending {
+    Builtin { check: Check, root: PathBuf },
+    Script(PathBuf),
+}
+
+#[derive(Default)]
+struct Resources {
+    repo: Option<Arc<RepoContext>>,
+    shell: Option<Arc<Shell>>,
+}
+
+impl Resources {
+    fn repo(&mut self, root: &Path) -> Result<Arc<RepoContext>, AppError> {
+        if let Some(repo) = &self.repo {
+            return Ok(Arc::clone(repo));
+        }
+        let repo = Arc::new(repo_context(root)?);
+        self.repo = Some(Arc::clone(&repo));
+        Ok(repo)
+    }
+
+    fn shell(&mut self) -> Result<Arc<Shell>, AppError> {
+        if let Some(shell) = &self.shell {
+            return Ok(Arc::clone(shell));
+        }
+        let shell = Arc::new(Shell {
+            sh: resolve_sh()?,
+            goh_bin: current_exe()?,
+        });
+        self.shell = Some(Arc::clone(&shell));
+        Ok(shell)
+    }
 }
 
 fn repo_context(root: &Path) -> Result<RepoContext, AppError> {
@@ -60,12 +106,17 @@ fn file_name(path: &Path) -> String {
 /// NOTE: built-ins are keyed by their script names and share the sort order
 /// with user scripts; files with those names are leftovers from old installs.
 fn merge_dir(
-    builtins: impl IntoIterator<Item = Check>,
+    builtins: impl IntoIterator<Item = (Check, PathBuf)>,
     scripts: impl IntoIterator<Item = PathBuf>,
-) -> Vec<Step> {
-    let mut named: Vec<(String, Step)> = builtins
+) -> Vec<Pending> {
+    let mut named: Vec<(String, Pending)> = builtins
         .into_iter()
-        .map(|check| (check.script_name().to_string(), Step::Builtin(check)))
+        .map(|(check, root)| {
+            (
+                check.script_name().to_string(),
+                Pending::Builtin { check, root },
+            )
+        })
         .collect();
 
     for path in scripts {
@@ -73,34 +124,54 @@ fn merge_dir(
         if Check::from_script(&name).is_some() {
             continue;
         }
-        named.push((name, Step::Script(path)));
+        named.push((name, Pending::Script(path)));
     }
     named.sort_by(|a, b| a.0.cmp(&b.0));
-    named.into_iter().map(|(_, step)| step).collect()
+    named.into_iter().map(|(_, pending)| pending).collect()
 }
 
-fn collect_steps(paths: &HookPaths, hook: &str) -> Vec<Step> {
-    let builtins: Vec<Check> = paths.root.as_ref().map_or_else(Vec::new, |_| {
-        Check::ALL
-            .into_iter()
-            .filter(|check| check.hook_name() == hook)
-            .collect()
-    });
+fn materialize(pending: Pending, resources: &mut Resources) -> Result<Step, AppError> {
+    match pending {
+        Pending::Builtin { check, root } => Ok(Step::Builtin {
+            check,
+            repo: resources.repo(&root)?,
+        }),
+        Pending::Script(path) => Ok(Step::Script {
+            path,
+            shell: resources.shell()?,
+        }),
+    }
+}
 
+fn collect_steps(paths: &HookPaths, hook: &str) -> Result<Vec<Step>, AppError> {
+    let mut resources = Resources::default();
     let mut steps = Vec::new();
+
     for source in paths.sources(hook) {
         match source {
             HookSource::GlobalDir(dir) => {
-                steps.extend(merge_dir(builtins.iter().copied(), list_sorted_files(&dir)));
+                let builtins = paths.root.as_deref().into_iter().flat_map(|root| {
+                    Check::ALL
+                        .into_iter()
+                        .filter(|check| check.hook_name() == hook)
+                        .map(move |check| (check, root.to_path_buf()))
+                });
+                for pending in merge_dir(builtins, list_sorted_files(&dir)) {
+                    steps.push(materialize(pending, &mut resources)?);
+                }
             }
             HookSource::Dir(dir) => {
-                steps.extend(list_sorted_files(&dir).into_iter().map(Step::Script));
+                for path in list_sorted_files(&dir) {
+                    steps.push(materialize(Pending::Script(path), &mut resources)?);
+                }
             }
-            HookSource::File(path) => steps.push(Step::Script(path)),
+            HookSource::File(path) => {
+                steps.push(materialize(Pending::Script(path), &mut resources)?);
+            }
         }
     }
 
-    steps
+    Ok(steps)
 }
 
 fn resolve_sh() -> Result<PathBuf, AppError> {
@@ -151,19 +222,19 @@ fn warn_if_not_executable(script: &Path) {
 #[cfg(not(unix))]
 fn warn_if_not_executable(_script: &Path) {}
 
-fn run_script(sh: &Path, script: &Path, args: &[String], goh_bin: &Path) -> Result<(), AppError> {
+fn run_script(shell: &Shell, script: &Path, args: &[String]) -> Result<(), AppError> {
     debug!("Run script: {}", script.display());
     let script_str = script.to_string_lossy().replace('\\', "/");
 
-    let status = Command::new(sh)
+    let status = Command::new(&shell.sh)
         .arg(&script_str)
         .args(args)
-        .env("GOH_BIN", goh_bin)
+        .env("GOH_BIN", &shell.goh_bin)
         .status()
         .map_err(|err| AppError::Unknown(format!("failed to run {}: {err}", script.display())))?;
 
     if !status.success() {
-        let code = status.code().unwrap_or(1);
+        let code = FailureCode::from_status(&status);
         info!("Script failed with code {code}: {}", script.display());
         return Err(AppError::HookFailed(code));
     }
@@ -174,7 +245,7 @@ fn run_script(sh: &Path, script: &Path, args: &[String], goh_bin: &Path) -> Resu
 pub fn run(paths: &HookPaths, hook: &str, args: &[String]) -> Result<(), AppError> {
     info!("Hook: {hook}");
 
-    let steps = collect_steps(paths, hook);
+    let steps = collect_steps(paths, hook)?;
     if steps.is_empty() {
         info!("no scripts for hook: {hook}");
         return Ok(());
@@ -183,18 +254,9 @@ pub fn run(paths: &HookPaths, hook: &str, args: &[String]) -> Result<(), AppErro
         warn_user("no git repository: only global scripts are run");
     }
 
-    let repo = paths.root.as_deref().map(repo_context).transpose()?;
-
-    let has_scripts = steps.iter().any(|step| matches!(step, Step::Script(_)));
-    let sh = has_scripts.then(resolve_sh).transpose()?;
-    let goh_bin = has_scripts.then(current_exe).transpose()?;
-
     for step in steps {
         match step {
-            Step::Builtin(check) => {
-                let repo = repo
-                    .as_ref()
-                    .expect("builtins are collected only with a root");
+            Step::Builtin { check, repo } => {
                 if repo.config.is_disabled(&repo.key, &repo.path, check) {
                     debug!("Ignore {} for {}", check.name(), repo.key);
                     warn_user(format!("{}: ignored", check.name()));
@@ -202,13 +264,9 @@ pub fn run(paths: &HookPaths, hook: &str, args: &[String]) -> Result<(), AppErro
                 }
                 check.run(&repo.root)?;
             }
-            Step::Script(script) => {
-                warn_if_not_executable(&script);
-                let sh = sh.as_ref().expect("sh is resolved when scripts exist");
-                let goh_bin = goh_bin
-                    .as_ref()
-                    .expect("goh_bin is resolved when scripts exist");
-                run_script(sh, &script, args, goh_bin)?;
+            Step::Script { path, shell } => {
+                warn_if_not_executable(&path);
+                run_script(&shell, &path, args)?;
             }
         }
     }
@@ -304,8 +362,30 @@ mod tests {
 
         let error = run(&fixture.paths, "pre-push", &[]).unwrap_err();
 
-        assert!(matches!(error, AppError::HookFailed(7)), "{error}");
+        assert!(
+            matches!(error, AppError::HookFailed(code) if code.get() == 7),
+            "{error}"
+        );
         assert_eq!(fixture.output(), "");
+    }
+
+    #[test]
+    fn script_only_hook_does_not_read_project_config() {
+        let mut fixture = Fixture::new("config", "pre-push");
+        fixture.global_script("00-global.sh", "global");
+        let root = fixture.base.join("worktree");
+        fs::create_dir_all(&root).unwrap();
+        fs::write(
+            root.join(crate::common::CONFIG_FILE),
+            "[hooks]\ndisabled = [\"unknown\"]\n",
+        )
+        .unwrap();
+        fixture.paths.root = Some(root);
+
+        let result = run(&fixture.paths, "pre-push", &[]);
+
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(fixture.output(), "global:\n");
     }
 
     #[test]

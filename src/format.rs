@@ -2,7 +2,11 @@ use std::{ffi::OsStr, fs, path::Path, process::Command};
 
 use serde_json::Value;
 
-use crate::{common::warn_user, error::AppError, git_util};
+use crate::{
+    common::warn_user,
+    error::{AppError, FailureCode},
+    git_util,
+};
 
 struct Formatter {
     name: String,
@@ -85,13 +89,13 @@ fn run_formatter(root: &Path, formatter: &Formatter, before: &[u8]) -> Result<()
         .map_err(|err| AppError::Unknown(format!("failed to run {}: {err}", formatter.name)))?;
 
     if !status.success() {
-        return Err(AppError::HookFailed(status.code().unwrap_or(1)));
+        return Err(AppError::HookFailed(FailureCode::from_status(&status)));
     }
 
     if git_util::git_bytes(root, &["diff"])? != before {
         eprintln!("[goh] formatting applied - unstaged changes appeared.");
         eprintln!("[goh] Commit aborted. Review changes (git diff), stage them and commit again.");
-        return Err(AppError::HookFailed(1));
+        return Err(AppError::HookFailed(FailureCode::GENERIC));
     }
 
     Ok(())
