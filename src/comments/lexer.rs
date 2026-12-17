@@ -1,7 +1,7 @@
 use super::parser::Syntax;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum StringStyle {
+pub(crate) enum StringStyle {
     #[default]
     Plain,
     Raw,
@@ -13,45 +13,45 @@ pub enum StringStyle {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Span {
-    pub start: usize,
-    pub end: usize,
+pub(crate) struct Span {
+    pub(crate) start: usize,
+    pub(crate) end: usize,
 }
 
 impl Span {
-    pub const fn new(start: usize, end: usize) -> Self {
+    pub(crate) const fn new(start: usize, end: usize) -> Self {
         Self { start, end }
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TokenKind {
+pub(crate) enum TokenKind {
     Line,
     Block,
 }
 
 #[derive(Debug, Clone)]
-pub struct CommentToken {
-    pub kind: TokenKind,
-    pub span: Span,
-    pub open: &'static str,
-    pub close: Option<&'static str>,
+pub(crate) struct CommentToken {
+    pub(crate) kind: TokenKind,
+    pub(crate) span: Span,
+    pub(crate) open: &'static str,
+    pub(crate) close: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct SourceLine {
-    pub start: usize,
-    pub text_end: usize,
-    pub end: usize,
+pub(crate) struct SourceLine {
+    pub(crate) start: usize,
+    pub(crate) text_end: usize,
+    pub(crate) end: usize,
 }
 
 impl SourceLine {
-    pub fn text<'a>(&self, source: &'a str) -> &'a str {
+    pub(crate) fn text<'a>(&self, source: &'a str) -> &'a str {
         &source[self.start..self.text_end]
     }
 }
 
-pub fn source_lines(source: &str) -> Vec<SourceLine> {
+pub(crate) fn source_lines(source: &str) -> Vec<SourceLine> {
     let bytes = source.as_bytes();
     let mut lines = Vec::new();
     let mut start = 0;
@@ -84,7 +84,7 @@ pub fn source_lines(source: &str) -> Vec<SourceLine> {
     lines
 }
 
-pub fn line_index(lines: &[SourceLine], offset: usize) -> usize {
+pub(crate) fn line_index(lines: &[SourceLine], offset: usize) -> usize {
     let index = lines.partition_point(|line| line.end <= offset);
     index.min(lines.len().saturating_sub(1))
 }
@@ -191,7 +191,9 @@ fn heredoc_start(text: &str, index: usize) -> Option<(String, usize)> {
     let tag_start = cursor;
     let mut tag = String::new();
     while cursor < rest.len() {
-        let ch = rest[cursor..].chars().next().unwrap();
+        let Some(ch) = rest[cursor..].chars().next() else {
+            break;
+        };
         if !is_ident(ch) {
             break;
         }
@@ -226,10 +228,7 @@ fn yaml_block_indicator(text: &str) -> Option<usize> {
         return None;
     }
 
-    let indent = text
-        .bytes()
-        .take_while(|byte| byte.is_ascii_whitespace())
-        .count();
+    let indent = text.bytes().take_while(u8::is_ascii_whitespace).count();
     Some(indent)
 }
 
@@ -237,7 +236,9 @@ fn line_string_end(text: &str, index: usize, quote: char) -> Option<usize> {
     let mut cursor = index + 1;
 
     while cursor < text.len() {
-        let ch = text[cursor..].chars().next().unwrap();
+        let Some(ch) = text[cursor..].chars().next() else {
+            break;
+        };
         if ch == '\\' {
             cursor += 1;
             if cursor < text.len() {
@@ -297,7 +298,78 @@ fn string_start(text: &str, index: usize, style: StringStyle) -> Option<(State, 
     }
 }
 
-pub fn tokenize(source: &str, syntax: &Syntax) -> Vec<CommentToken> {
+fn line_in_block_state(text: &str, state: &mut State) -> bool {
+    match state {
+        State::Heredoc { tag } => {
+            if text.trim() == tag {
+                *state = State::Code;
+            }
+            true
+        }
+        State::YamlBlock { indent } => {
+            let indent = *indent;
+            let trimmed = text.trim_start();
+            if trimmed.is_empty() {
+                return true;
+            }
+            let current = text.len() - trimmed.len();
+            if current > indent {
+                return true;
+            }
+            *state = State::Code;
+            false
+        }
+        _ => false,
+    }
+}
+
+fn scan_code(
+    text: &str,
+    line: &SourceLine,
+    syntax: &Syntax,
+    state: &mut State,
+    tokens: &mut Vec<CommentToken>,
+    index: usize,
+) -> Option<usize> {
+    if let Some((next_state, next_index)) = string_start(text, index, syntax.strings) {
+        *state = next_state;
+        return Some(next_index);
+    }
+    if syntax.strings == StringStyle::Heredoc
+        && let Some((tag, _)) = heredoc_start(text, index)
+    {
+        *state = State::Heredoc { tag };
+        return None;
+    }
+    if let Some(block) = syntax
+        .blocks
+        .iter()
+        .find(|block| text[index..].starts_with(block.open))
+    {
+        *state = State::BlockComment {
+            start: line.start + index,
+            open: block.open,
+            close: block.close,
+        };
+        return Some(index + block.open.len());
+    }
+    let ch = text[index..].chars().next()?;
+    if ch == '"' || ch == '\'' {
+        return line_string_end(text, index, ch);
+    }
+    if let Some(marker) = line_marker_at(text, index, syntax) {
+        tokens.push(CommentToken {
+            kind: TokenKind::Line,
+            span: Span::new(line.start + index, line.text_end),
+            open: marker,
+            close: None,
+        });
+        return None;
+    }
+    Some(advance(text, index))
+}
+
+pub(crate) fn tokenize(source: &str, syntax: &Syntax) -> Vec<CommentToken> {
     let lines = source_lines(source);
     let mut tokens = Vec::new();
     let mut state = State::Code;
@@ -305,26 +377,8 @@ pub fn tokenize(source: &str, syntax: &Syntax) -> Vec<CommentToken> {
     for line in &lines {
         let text = line.text(source);
 
-        match &state {
-            State::Heredoc { tag } => {
-                if text.trim() == tag {
-                    state = State::Code;
-                }
-                continue;
-            }
-            State::YamlBlock { indent } => {
-                let indent = *indent;
-                let trimmed = text.trim_start();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                let current = text.len() - trimmed.len();
-                if current > indent {
-                    continue;
-                }
-                state = State::Code;
-            }
-            _ => {}
+        if line_in_block_state(text, &mut state) {
+            continue;
         }
 
         if matches!(state, State::Code)
@@ -342,52 +396,10 @@ pub fn tokenize(source: &str, syntax: &Syntax) -> Vec<CommentToken> {
             let current = state.clone();
             match current {
                 State::Code => {
-                    if let Some((next_state, next_index)) =
-                        string_start(text, index, syntax.strings)
-                    {
-                        state = next_state;
-                        index = next_index;
-                        continue;
+                    match scan_code(text, line, syntax, &mut state, &mut tokens, index) {
+                        Some(next) => index = next,
+                        None => break,
                     }
-                    if syntax.strings == StringStyle::Heredoc
-                        && let Some((tag, _)) = heredoc_start(text, index)
-                    {
-                        state = State::Heredoc { tag };
-                        break;
-                    }
-                    if let Some(block) = syntax
-                        .blocks
-                        .iter()
-                        .find(|block| text[index..].starts_with(block.open))
-                    {
-                        state = State::BlockComment {
-                            start: line.start + index,
-                            open: block.open,
-                            close: block.close,
-                        };
-                        index += block.open.len();
-                        continue;
-                    }
-                    let ch = text[index..].chars().next().unwrap();
-                    if ch == '"' || ch == '\'' {
-                        match line_string_end(text, index, ch) {
-                            Some(end) => {
-                                index = end;
-                                continue;
-                            }
-                            None => break,
-                        }
-                    }
-                    if let Some(marker) = line_marker_at(text, index, syntax) {
-                        tokens.push(CommentToken {
-                            kind: TokenKind::Line,
-                            span: Span::new(line.start + index, line.text_end),
-                            open: marker,
-                            close: None,
-                        });
-                        break;
-                    }
-                    index = advance(text, index);
                 }
                 State::Raw { hashes } => {
                     if text[index..].starts_with('"') {
@@ -472,7 +484,7 @@ mod tests {
             language: crate::syntax::Language::JsTs,
             line: &["//"],
             blocks: &[BlockDelimiters::C],
-            doc: DocPolicy::jsdoc(false),
+            doc: DocPolicy::jsdoc(),
             strings: style,
         }
     }

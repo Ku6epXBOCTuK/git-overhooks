@@ -5,9 +5,11 @@ use serde::Deserialize;
 
 use crate::{error::AppError, hooks::HooksFile, hooks_path::HooksPathFile, syntax::Language};
 
-pub use crate::common::{CONFIG_FILE, IGNORE_FILE};
+use super::doc::PlainDocs;
 
-pub const DEFAULT_CONFIG: &str = r#"[comments]
+pub(crate) use crate::common::{CONFIG_FILE, IGNORE_FILE};
+
+pub(crate) const DEFAULT_CONFIG: &str = r#"[comments]
 max_lines = 3
 
 # NOTE: plain documentation blocks are accepted only in these paths; empty
@@ -28,7 +30,7 @@ FIXME = ["fix-me"]
 SAFETY = { language = "rust" }
 "#;
 
-pub const DEFAULT_IGNORE: &str = r#"# Global ignore patterns for goh.
+pub(crate) const DEFAULT_IGNORE: &str = r#"# Global ignore patterns for goh.
 # One pattern per line, same syntax as .gitignore.
 # A line starting with "!" cancels an ignore: "!coverage" checks that folder.
 #
@@ -86,7 +88,7 @@ fn fold(word: &str) -> String {
     word.to_ascii_lowercase()
 }
 
-pub const DEFAULT_DIRECTIVES: &[&str] = &[
+pub(crate) const DEFAULT_DIRECTIVES: &[&str] = &[
     "!",
     "#__PURE__",
     "@__PURE__",
@@ -138,7 +140,7 @@ pub const DEFAULT_DIRECTIVES: &[&str] = &[
 ];
 
 #[derive(Debug, Clone)]
-pub struct Directives {
+pub(crate) struct Directives {
     prefixes: Vec<String>,
 }
 
@@ -154,7 +156,7 @@ impl Default for Directives {
 }
 
 impl Directives {
-    pub fn extend(&mut self, extra: Vec<String>) {
+    pub(crate) fn extend(&mut self, extra: Vec<String>) {
         self.prefixes.extend(
             extra
                 .into_iter()
@@ -163,45 +165,45 @@ impl Directives {
         );
     }
 
-    pub fn matches(&self, content: &str) -> bool {
-        self.matches_with_at(content, true)
+    pub(crate) fn matches(&self, content: &str) -> bool {
+        let folded = prepared(content);
+        self.has_prefix(&folded) || is_at_directive(&folded)
     }
 
     /// NOTE: a `JSDoc` tag is documentation syntax, not a tool pragma, so the
     /// `@`-rule is off inside `/* */` blocks where detached tags stay detectable.
-    pub fn matches_block(&self, content: &str) -> bool {
-        self.matches_with_at(content, false)
+    pub(crate) fn matches_block(&self, content: &str) -> bool {
+        let folded = prepared(content);
+        self.has_prefix(&folded)
     }
 
-    fn matches_with_at(&self, content: &str, allow_at: bool) -> bool {
-        let content = content.trim_start_matches([' ', '\t', ':', '-', '*']);
-        let folded = fold(content);
-        if self
-            .prefixes
+    fn has_prefix(&self, folded: &str) -> bool {
+        self.prefixes
             .iter()
             .any(|prefix| folded.starts_with(prefix))
-        {
-            return true;
-        }
-
-        if !allow_at {
-            return false;
-        }
-        let mut chars = folded.chars();
-        matches!(chars.next(), Some('@'))
-            && matches!(chars.next(), Some(c) if c.is_ascii_alphanumeric() || c == '_' || c == '-')
     }
+}
+
+fn prepared(content: &str) -> String {
+    let content = content.trim_start_matches([' ', '\t', ':', '-', '*']);
+    fold(content)
+}
+
+fn is_at_directive(folded: &str) -> bool {
+    let mut chars = folded.chars();
+    matches!(chars.next(), Some('@'))
+        && matches!(chars.next(), Some(c) if c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
 #[derive(Debug, Clone)]
-pub struct Keyword {
-    pub canonical: String,
-    pub aliases: Vec<String>,
-    pub language: Option<Language>,
+pub(crate) struct Keyword {
+    pub(crate) canonical: String,
+    pub(crate) aliases: Vec<String>,
+    pub(crate) language: Option<Language>,
 }
 
 impl Keyword {
-    pub fn new(name: &str, aliases: Vec<String>) -> Self {
+    pub(crate) fn new(name: &str, aliases: Vec<String>) -> Self {
         Self {
             canonical: name.to_ascii_uppercase(),
             aliases,
@@ -209,7 +211,7 @@ impl Keyword {
         }
     }
 
-    pub fn in_language(name: &str, aliases: Vec<String>, language: Language) -> Self {
+    pub(crate) fn in_language(name: &str, aliases: Vec<String>, language: Language) -> Self {
         Self {
             canonical: name.to_ascii_uppercase(),
             aliases,
@@ -217,7 +219,7 @@ impl Keyword {
         }
     }
 
-    pub fn matches(&self, folded: &str, language: Language) -> bool {
+    pub(crate) fn matches(&self, folded: &str, language: Language) -> bool {
         if self.language.is_some_and(|only| only != language) {
             return false;
         }
@@ -226,11 +228,11 @@ impl Keyword {
 }
 
 #[derive(Debug, Clone)]
-pub struct CommentConfig {
-    pub keywords: Vec<Keyword>,
-    pub max_lines: usize,
-    pub doc_paths: Vec<String>,
-    pub directives: Directives,
+pub(crate) struct CommentConfig {
+    pub(crate) keywords: Vec<Keyword>,
+    pub(crate) max_lines: usize,
+    pub(crate) doc_paths: Vec<String>,
+    pub(crate) directives: Directives,
 }
 
 impl Default for CommentConfig {
@@ -309,17 +311,22 @@ fn doc_pattern(raw: &str) -> &str {
 }
 
 impl CommentConfig {
-    pub fn allows_plain_doc(&self, file: &str) -> bool {
+    pub(crate) fn plain_doc_for(&self, file: &str) -> PlainDocs {
         let file = file.replace('\\', "/");
         let file = file.trim_start_matches("./");
 
-        self.doc_paths.iter().any(|raw| {
+        let allowed = self.doc_paths.iter().any(|raw| {
             let pattern = doc_pattern(raw);
             !pattern.is_empty() && crate::ignore::pattern_matches_path(pattern, file)
-        })
+        });
+        if allowed {
+            PlainDocs::Allowed
+        } else {
+            PlainDocs::Forbidden
+        }
     }
 
-    pub fn canonical_keyword(&self, word: &str, language: Language) -> Option<String> {
+    pub(crate) fn canonical_keyword(&self, word: &str, language: Language) -> Option<String> {
         let folded = fold(word);
         if folded.is_empty() {
             return None;
@@ -332,7 +339,10 @@ impl CommentConfig {
 
     /// NOTE: the project file overrides the global one per setting, so a
     /// project can change `max_lines` and keep the global keyword table.
-    pub fn load(global_path: Option<&Path>, project_path: Option<&Path>) -> Result<Self, AppError> {
+    pub(crate) fn load(
+        global_path: Option<&Path>,
+        project_path: Option<&Path>,
+    ) -> Result<Self, AppError> {
         let mut config = Self::default();
 
         for path in [global_path, project_path].into_iter().flatten() {
@@ -605,7 +615,10 @@ mod tests {
 
     #[test]
     fn doc_paths_default_to_empty() {
-        assert!(!CommentConfig::default().allows_plain_doc("src/components/Button.svelte"));
+        assert_eq!(
+            CommentConfig::default().plain_doc_for("src/components/Button.svelte"),
+            PlainDocs::Forbidden
+        );
     }
 
     #[test]
@@ -617,11 +630,20 @@ mod tests {
         );
         let config = CommentConfig::load(Some(&path), None).unwrap();
 
-        assert!(config.allows_plain_doc("src/components/Button.svelte"));
-        assert!(config.allows_plain_doc("src\\components\\Button.svelte"));
-        assert!(config.allows_plain_doc("./lib/a.ts"));
-        assert!(!config.allows_plain_doc("src/App.svelte"));
-        assert!(!config.allows_plain_doc("src/componentsx/a.ts"));
+        assert_eq!(
+            config.plain_doc_for("src/components/Button.svelte"),
+            PlainDocs::Allowed
+        );
+        assert_eq!(
+            config.plain_doc_for("src\\components\\Button.svelte"),
+            PlainDocs::Allowed
+        );
+        assert_eq!(config.plain_doc_for("./lib/a.ts"), PlainDocs::Allowed);
+        assert_eq!(config.plain_doc_for("src/App.svelte"), PlainDocs::Forbidden);
+        assert_eq!(
+            config.plain_doc_for("src/componentsx/a.ts"),
+            PlainDocs::Forbidden
+        );
     }
 
     #[test]
@@ -632,7 +654,7 @@ mod tests {
             "[comments]\ndoc_paths = [\"/**\"]\n",
         );
         let config = CommentConfig::load(Some(&path), None).unwrap();
-        assert!(!config.allows_plain_doc("a.ts"));
+        assert_eq!(config.plain_doc_for("a.ts"), PlainDocs::Forbidden);
     }
 
     #[test]

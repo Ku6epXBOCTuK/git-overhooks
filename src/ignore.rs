@@ -2,7 +2,7 @@ use std::path::Path;
 
 /// NOTE: core patterns are never overridable: they point at service data
 /// (version control databases, OS leftovers) that must never be scanned.
-pub const CORE_PATTERNS: &[&str] = &[
+pub(crate) const CORE_PATTERNS: &[&str] = &[
     ".git",
     ".svn",
     ".hg",
@@ -13,13 +13,19 @@ pub const CORE_PATTERNS: &[&str] = &[
 ];
 
 #[derive(Debug, Clone)]
-pub struct Pattern {
-    pub text: String,
-    pub negated: bool,
+pub(crate) struct Pattern {
+    pub(crate) text: String,
+    pub(crate) negated: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Negation {
+    Allowed,
+    Forbidden,
 }
 
 #[derive(Debug, Clone)]
-pub struct Ignores {
+pub(crate) struct Ignores {
     pub(crate) core: Vec<String>,
     pub(crate) patterns: Vec<Pattern>,
     /// NOTE: nested .gitignore patterns are inserted here, after the root
@@ -32,24 +38,24 @@ impl Ignores {
     /// NOTE: every source is merged, so a path is ignored when any of them
     /// matches it. Later sources win, so an explicit project rule overrides
     /// the global one and the gitignore.
-    pub fn load(root: &Path, global_ignore: &Path) -> Self {
+    pub(crate) fn load(root: &Path, global_ignore: &Path) -> Self {
         let core = CORE_PATTERNS.iter().map(ToString::to_string).collect();
 
         let mut patterns = Vec::new();
 
         // NOTE: .gitignore is read one-way. Its re-include rules talk about
         // tracked files, not about goh, so they are dropped here.
-        if let Some(found) = read_patterns(&root.join(".gitignore"), false) {
+        if let Some(found) = read_patterns(&root.join(".gitignore"), Negation::Forbidden) {
             patterns.extend(found);
         }
 
         let nested_at = patterns.len();
 
-        if let Some(found) = read_patterns(global_ignore, true) {
+        if let Some(found) = read_patterns(global_ignore, Negation::Allowed) {
             patterns.extend(found);
         }
 
-        if let Some(found) = read_patterns(&root.join(".gohignore"), true) {
+        if let Some(found) = read_patterns(&root.join(".gohignore"), Negation::Allowed) {
             patterns.extend(found);
         }
 
@@ -63,32 +69,32 @@ impl Ignores {
     /// NOTE: the walk calls this for each directory it enters. Patterns are
     /// rewritten against the root, so they match only there and need no cleanup
     /// on exit; a missing file is normal and is not an error.
-    pub fn add_nested_gitignore(&mut self, dir: &str, path: &Path) {
-        self.add_nested(dir, path, false);
+    pub(crate) fn add_nested_gitignore(&mut self, dir: &str, path: &Path) {
+        self.add_nested(dir, path, Negation::Forbidden);
     }
 
     /// NOTE: a nested .gohignore is a project rule like the root one, so its
     /// ! rules work and it is appended after the root and global files: a
     /// deeper file wins over a shallower one, both win over the root files.
-    pub fn add_nested_gohignore(&mut self, dir: &str, path: &Path) {
-        self.add_nested(dir, path, true);
+    pub(crate) fn add_nested_gohignore(&mut self, dir: &str, path: &Path) {
+        self.add_nested(dir, path, Negation::Allowed);
     }
 
-    fn add_nested(&mut self, dir: &str, path: &Path, allow_negation: bool) {
+    fn add_nested(&mut self, dir: &str, path: &Path, negation: Negation) {
         let Ok(text) = std::fs::read_to_string(path) else {
             return;
         };
 
         let scoped: Vec<Pattern> = text
             .lines()
-            .filter_map(|line| normalize(line, allow_negation))
+            .filter_map(|line| normalize(line, negation))
             .map(|pattern| Pattern {
                 text: scoped(dir, &pattern.text),
                 negated: pattern.negated,
             })
             .collect();
 
-        if allow_negation {
+        if negation == Negation::Allowed {
             self.patterns.extend(scoped);
         } else {
             for (index, pattern) in scoped.into_iter().enumerate() {
@@ -97,7 +103,7 @@ impl Ignores {
         }
     }
 
-    pub fn matches(&self, path: &str) -> bool {
+    pub(crate) fn matches(&self, path: &str) -> bool {
         let path = path.replace('\\', "/");
         let path = path.trim_start_matches("./").to_string();
 
@@ -120,11 +126,11 @@ impl Ignores {
     }
 }
 
-fn read_patterns(path: &Path, allow_negation: bool) -> Option<Vec<Pattern>> {
+fn read_patterns(path: &Path, negation: Negation) -> Option<Vec<Pattern>> {
     let text = std::fs::read_to_string(path).ok()?;
     let patterns: Vec<Pattern> = text
         .lines()
-        .filter_map(|line| normalize(line, allow_negation))
+        .filter_map(|line| normalize(line, negation))
         .collect();
     if patterns.is_empty() {
         return None;
@@ -132,14 +138,14 @@ fn read_patterns(path: &Path, allow_negation: bool) -> Option<Vec<Pattern>> {
     Some(patterns)
 }
 
-fn normalize(raw: &str, allow_negation: bool) -> Option<Pattern> {
+fn normalize(raw: &str, negation: Negation) -> Option<Pattern> {
     let line = raw.trim();
     if line.is_empty() || line.starts_with('#') {
         return None;
     }
 
     let (negated, line) = match line.strip_prefix('!') {
-        Some(rest) if allow_negation => (true, rest.trim()),
+        Some(rest) if negation == Negation::Allowed => (true, rest.trim()),
         Some(_) => return None,
         None => (false, line),
     };
@@ -253,7 +259,7 @@ mod tests {
     fn ignores(patterns: &[&str]) -> Ignores {
         let patterns: Vec<Pattern> = patterns
             .iter()
-            .filter_map(|pattern| normalize(pattern, true))
+            .filter_map(|pattern| normalize(pattern, Negation::Allowed))
             .collect();
         Ignores {
             core: Vec::new(),
@@ -292,25 +298,27 @@ mod tests {
 
     #[test]
     fn ignores_comments_and_keeps_negation() {
-        assert!(normalize("# comment", true).is_none());
+        assert!(normalize("# comment", Negation::Allowed).is_none());
         assert_eq!(
-            normalize("  dist/ ", true)
+            normalize("  dist/ ", Negation::Allowed)
                 .as_ref()
                 .map(|p| p.text.as_str()),
             Some("dist")
         );
         assert_eq!(
-            normalize("dist/**", true).as_ref().map(|p| p.text.as_str()),
+            normalize("dist/**", Negation::Allowed)
+                .as_ref()
+                .map(|p| p.text.as_str()),
             Some("dist")
         );
-        let negated = normalize("!keep.js", true).expect("negation");
+        let negated = normalize("!keep.js", Negation::Allowed).expect("negation");
         assert!(negated.negated);
         assert_eq!(negated.text, "keep.js");
     }
 
     #[test]
     fn negation_is_dropped_when_not_allowed() {
-        assert!(normalize("!keep.js", false).is_none());
+        assert!(normalize("!keep.js", Negation::Forbidden).is_none());
     }
 
     fn write(dir: &Path, name: &str, text: &str) {

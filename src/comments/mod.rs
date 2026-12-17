@@ -1,8 +1,8 @@
-pub mod config;
-pub mod doc;
-pub mod lexer;
-pub mod parser;
-pub mod rules;
+pub(crate) mod config;
+pub(crate) mod doc;
+pub(crate) mod lexer;
+pub(crate) mod parser;
+pub(crate) mod rules;
 
 use std::path::Path;
 
@@ -19,25 +19,25 @@ use parser::{CommentKind, Syntax};
 use rules::{Action, TextEdit};
 
 #[derive(Debug)]
-pub struct Finding {
-    pub file: String,
-    pub line: usize,
-    pub action: Action,
-    pub keyword: Option<String>,
-    pub original: Option<String>,
+pub(crate) struct Finding {
+    pub(crate) file: String,
+    pub(crate) line: usize,
+    pub(crate) action: Action,
+    pub(crate) keyword: Option<String>,
+    pub(crate) original: Option<String>,
 }
 
-pub struct Report {
-    pub findings: Vec<Finding>,
+pub(crate) struct Report {
+    pub(crate) findings: Vec<Finding>,
     // NOTE: Files with a known text extension that are not valid UTF-8.
-    pub broken_encoding: Vec<String>,
-    pub rewritten_files: usize,
-    pub keywords: Vec<String>,
-    pub skipped_repositories: Vec<String>,
+    pub(crate) broken_encoding: Vec<String>,
+    pub(crate) rewritten_files: usize,
+    pub(crate) keywords: Vec<String>,
+    pub(crate) skipped_repositories: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mode {
+pub(crate) enum Mode {
     Report,
     PreviewRemove,
     Rewrite,
@@ -55,7 +55,7 @@ impl Mode {
 }
 
 impl Report {
-    pub fn failed(&self) -> bool {
+    pub(crate) fn failed(&self) -> bool {
         !self.findings.is_empty() || !self.broken_encoding.is_empty()
     }
 }
@@ -131,12 +131,12 @@ fn process_source(
     file: &str,
     syntax: &Syntax,
     config: &CommentConfig,
-    remove: bool,
+    mode: Mode,
 ) -> (Option<String>, Vec<Finding>) {
     let blocks = parser::parse_with_doc(
         source,
         syntax,
-        config.allows_plain_doc(file),
+        config.plain_doc_for(file),
         &config.directives,
     );
     if blocks.is_empty() {
@@ -164,7 +164,8 @@ fn process_source(
             })
             .collect();
 
-        let removed = block.kind == CommentKind::Note && outcome.keyword.is_none() && remove;
+        let removed =
+            block.kind == CommentKind::Note && outcome.keyword.is_none() && mode.removes();
 
         if removed {
             // NOTE: a block that disappears takes all its other problems with
@@ -188,7 +189,12 @@ fn process_source(
     let mut output = source.to_string();
     let mut boundary = source.len();
     for edit in edits {
-        debug_assert!(edit.span.end <= boundary);
+        debug_assert!(
+            edit.span.end <= boundary,
+            "overlapping comment edits at {}..{} past {boundary}",
+            edit.span.start,
+            edit.span.end
+        );
         output.replace_range(edit.span.start..edit.span.end, &edit.replacement);
         boundary = edit.span.start;
     }
@@ -196,22 +202,28 @@ fn process_source(
     (Some(output), findings)
 }
 
-pub fn load_config(root: &Path) -> Result<CommentConfig, AppError> {
-    let global = crate::common::APP_DIR
-        .get()
-        .map(|dir| dir.join(config::CONFIG_FILE));
+pub(crate) fn load_config(
+    root: &Path,
+    app: &crate::common::AppPaths,
+) -> Result<CommentConfig, AppError> {
+    let global = app.dir().join(config::CONFIG_FILE);
     let project = root.join(config::CONFIG_FILE);
-    CommentConfig::load(global.as_deref(), Some(&project))
+    CommentConfig::load(Some(&global), Some(&project))
 }
 
-pub fn run(root: &Path, selection: &file_set::Selection, mode: Mode) -> Result<Report, AppError> {
-    let config = load_config(root)?;
+pub(crate) fn run(
+    root: &Path,
+    selection: &file_set::Selection,
+    mode: Mode,
+    app: &crate::common::AppPaths,
+) -> Result<Report, AppError> {
+    let config = load_config(root, app)?;
     run_with(root, selection, &config, mode)
 }
 
-pub fn hook(root: &Path) -> Result<(), AppError> {
-    let selection = file_set::collect(root, file_set::Mode::Staged)?;
-    let report = run(root, &selection, Mode::Report)?;
+pub(crate) fn hook(root: &Path, app: &crate::common::AppPaths) -> Result<(), AppError> {
+    let selection = file_set::collect(root, file_set::Mode::Staged, app)?;
+    let report = run(root, &selection, Mode::Report, app)?;
     print_report(&report, Mode::Report);
     if report.failed() {
         return Err(AppError::HookFailed(FailureCode::GENERIC));
@@ -242,7 +254,7 @@ fn run_with(
         scan_mode,
         |file, language, source| {
             let syntax = parser::syntax_for(language);
-            process_source(source, file, &syntax, config, mode.removes())
+            process_source(source, file, &syntax, config, mode)
         },
     )?;
 
@@ -312,7 +324,7 @@ fn describe(finding: &Finding, expected: &str, mode: Mode) -> String {
     }
 }
 
-pub fn print_report(report: &Report, mode: Mode) {
+pub(crate) fn print_report(report: &Report, mode: Mode) {
     let issues = report.findings.len() + report.broken_encoding.len();
     if issues == 0 {
         println!("[goh] comments: ok");
@@ -367,7 +379,7 @@ mod tests {
             language: crate::syntax::Language::JsTs,
             line: &["//"],
             blocks: &[parser::BlockDelimiters::C],
-            doc: DocPolicy::jsdoc(false),
+            doc: DocPolicy::jsdoc(),
             strings: lexer::StringStyle::default(),
         }
     }
@@ -385,26 +397,38 @@ mod tests {
             files: vec![file.to_string()],
             origin,
             skipped: Vec::new(),
-            ignores: check::goh_ignores(root),
+            ignores: check::goh_ignores(root, &crate::common::test_app("comments")),
         }
     }
 
-    fn run_rust(source: &str, remove: bool) -> (Option<String>, Vec<Finding>) {
+    fn run_rust(source: &str, mode: Mode) -> (Option<String>, Vec<Finding>) {
         process_source(
             source,
             "a.rs",
             &rust_syntax(),
             &CommentConfig::default(),
-            remove,
+            mode,
         )
     }
 
     fn run(source: &str) -> (Option<String>, Vec<Finding>) {
-        process_source(source, "a.rs", &syntax(), &CommentConfig::default(), false)
+        process_source(
+            source,
+            "a.rs",
+            &syntax(),
+            &CommentConfig::default(),
+            Mode::Report,
+        )
     }
 
     fn run_with_remove(source: &str) -> (Option<String>, Vec<Finding>) {
-        process_source(source, "a.rs", &syntax(), &CommentConfig::default(), true)
+        process_source(
+            source,
+            "a.rs",
+            &syntax(),
+            &CommentConfig::default(),
+            Mode::RewriteRemove,
+        )
     }
 
     #[test]
@@ -418,6 +442,7 @@ mod tests {
             &root,
             &selection(&root, "broken.rs", crate::git_util::SourceOrigin::Worktree),
             Mode::Report,
+            &crate::common::test_app("comments"),
         )
         .unwrap();
         assert_eq!(report.broken_encoding, vec!["broken.rs".to_string()]);
@@ -434,8 +459,13 @@ mod tests {
             strings: lexer::StringStyle::Raw,
             ..syntax()
         };
-        let (output, findings) =
-            process_source(source, "a.rs", &rust, &CommentConfig::default(), true);
+        let (output, findings) = process_source(
+            source,
+            "a.rs",
+            &rust,
+            &CommentConfig::default(),
+            Mode::RewriteRemove,
+        );
         assert_eq!(output.as_deref(), Some("let a = r#\"\n    // text\n\"#;\n"));
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].line, 4);
@@ -596,10 +626,7 @@ mod tests {
             let _ = std::fs::remove_dir_all(&app_dir);
         }
         std::fs::create_dir_all(&root).unwrap();
-        std::fs::create_dir_all(&app_dir).unwrap();
-        // NOTE: other tests may have set APP_DIR first, a failed set is fine:
-        // only the global ignore path is read from it.
-        let _ = crate::common::APP_DIR.set(app_dir);
+        let app = crate::common::AppPaths::new(app_dir);
 
         Command::new("git")
             .args(["init", "-q", &root.to_string_lossy()])
@@ -644,6 +671,7 @@ mod tests {
             &root,
             &selection(&root, "foo.rs", crate::git_util::SourceOrigin::Index),
             Mode::Report,
+            &app,
         )
         .unwrap();
         assert_eq!(report.findings.len(), 1);
@@ -689,7 +717,7 @@ mod tests {
             "src/components/Button.svelte",
             &syntax(),
             &doc_config(),
-            false,
+            Mode::Report,
         );
         assert_eq!(output, None);
         assert!(findings.is_empty());
@@ -697,8 +725,13 @@ mod tests {
 
     #[test]
     fn plain_jsdoc_outside_doc_path_is_reported() {
-        let (_, findings) =
-            process_source(PROP_DOC, "src/App.svelte", &syntax(), &doc_config(), false);
+        let (_, findings) = process_source(
+            PROP_DOC,
+            "src/App.svelte",
+            &syntax(),
+            &doc_config(),
+            Mode::Report,
+        );
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].action, Action::NoKeyword);
     }
@@ -710,7 +743,7 @@ mod tests {
             "src/components/Button.svelte",
             &syntax(),
             &doc_config(),
-            true,
+            Mode::RewriteRemove,
         );
         assert_eq!(output, None);
         assert!(findings.is_empty());
@@ -730,7 +763,7 @@ mod tests {
             "src/App.ts",
             &syntax(),
             &CommentConfig::default(),
-            false,
+            Mode::Report,
         );
         assert_eq!(output, None);
         assert_eq!(findings.len(), 1);
@@ -741,7 +774,7 @@ mod tests {
     #[test]
     fn safety_keyword_is_scoped_to_rust() {
         let source = "// SAFETY: pointer is valid\nunsafe {}\n";
-        let (output, findings) = run_rust(source, false);
+        let (output, findings) = run_rust(source, Mode::Report);
         assert_eq!(output, None);
         assert!(findings.is_empty());
 
@@ -753,7 +786,7 @@ mod tests {
     #[test]
     fn rust_doc_non_ascii_is_reported_not_rewritten() {
         let source = "/// # Примеры\n/// text\npub fn f() {}\n";
-        let (output, findings) = run_rust(source, false);
+        let (output, findings) = run_rust(source, Mode::Report);
         assert_eq!(output, None);
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].action, Action::DocNonAscii);
@@ -763,7 +796,7 @@ mod tests {
     #[test]
     fn rust_doc_is_not_removed() {
         let source = "/// # Examples\n/// text\npub fn f() {}\n";
-        let (output, findings) = run_rust(source, true);
+        let (output, findings) = run_rust(source, Mode::RewriteRemove);
         assert_eq!(output, None);
         assert!(findings.is_empty());
     }
@@ -772,7 +805,7 @@ mod tests {
     fn rust_doc_ascii_is_clean() {
         let source =
             "/// Returns `value`.\n///\n/// # Examples\n///\n/// let x = 1;\npub fn f() {}\n";
-        let (output, findings) = run_rust(source, false);
+        let (output, findings) = run_rust(source, Mode::Report);
         assert_eq!(output, None);
         assert!(findings.is_empty());
     }
@@ -780,31 +813,31 @@ mod tests {
     #[test]
     fn plain_rust_doc_is_a_normal_comment() {
         let source = "/// just a note\nfn f() {}\n";
-        let (output, findings) = run_rust(source, false);
+        let (output, findings) = run_rust(source, Mode::Report);
         assert_eq!(output, None);
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].action, Action::NoKeyword);
 
-        let (output, _) = run_rust(source, true);
+        let (output, _) = run_rust(source, Mode::RewriteRemove);
         assert_eq!(output.as_deref(), Some("fn f() {}\n"));
     }
 
     #[test]
     fn rust_doc_above_private_item_is_a_normal_comment() {
         let source = "/// # Examples\n/// text\nfn f() {}\n";
-        let (output, findings) = run_rust(source, false);
+        let (output, findings) = run_rust(source, Mode::Report);
         assert_eq!(output, None);
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].action, Action::NoKeyword);
 
-        let (output, _) = run_rust(source, true);
+        let (output, _) = run_rust(source, Mode::RewriteRemove);
         assert_eq!(output.as_deref(), Some("fn f() {}\n"));
     }
 
     #[test]
     fn rust_doc_above_private_item_reports_plain_non_ascii() {
         let source = "/// # Примеры\n/// text\nfn f() {}\n";
-        let (_, findings) = run_rust(source, false);
+        let (_, findings) = run_rust(source, Mode::Report);
         assert_eq!(findings.len(), 2);
         assert!(
             findings
@@ -821,7 +854,7 @@ mod tests {
     #[test]
     fn detached_rust_doc_is_a_normal_comment() {
         let source = "/// # Examples\n/// text\n\npub fn f() {}\n";
-        let (_, findings) = run_rust(source, false);
+        let (_, findings) = run_rust(source, Mode::Report);
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].action, Action::NoKeyword);
     }
@@ -834,7 +867,7 @@ mod tests {
             "src/App.ts",
             &syntax(),
             &CommentConfig::default(),
-            false,
+            Mode::Report,
         );
         assert_eq!(output, None);
         assert!(findings.is_empty());
@@ -861,8 +894,13 @@ mod tests {
     fn comment_after_triple_quote_close_is_reported() {
         let syntax = parser::syntax_for(crate::syntax::Language::Python);
         let source = "x = \"\"\"\ntext\n\"\"\" # plain note\n";
-        let (_, findings) =
-            process_source(source, "a.py", &syntax, &CommentConfig::default(), false);
+        let (_, findings) = process_source(
+            source,
+            "a.py",
+            &syntax,
+            &CommentConfig::default(),
+            Mode::Report,
+        );
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].line, 3);
     }
@@ -871,8 +909,13 @@ mod tests {
     fn comment_after_yaml_block_scalar_dedent_is_reported() {
         let syntax = parser::syntax_for(crate::syntax::Language::Yaml);
         let source = "key: |\n  text\nnext: 1 # plain note\n";
-        let (_, findings) =
-            process_source(source, "a.yaml", &syntax, &CommentConfig::default(), false);
+        let (_, findings) = process_source(
+            source,
+            "a.yaml",
+            &syntax,
+            &CommentConfig::default(),
+            Mode::Report,
+        );
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].line, 3);
     }
@@ -900,6 +943,7 @@ mod tests {
             &root,
             &selection(&root, "a.rs", crate::git_util::SourceOrigin::Worktree),
             Mode::Rewrite,
+            &crate::common::test_app("comments"),
         )
         .unwrap();
         assert_eq!(report.rewritten_files, 1);

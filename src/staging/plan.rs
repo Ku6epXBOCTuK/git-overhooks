@@ -17,27 +17,27 @@ use super::{
 const MAX_PATHSPEC_BYTES: usize = 16_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ChangeAction {
+pub(crate) enum ChangeAction {
     Staged { kind: ChangeKind },
     Skipped,
 }
 
 #[derive(Debug, Clone)]
-pub struct ChangeOutcome {
-    pub file: String,
-    pub line: usize,
-    pub action: ChangeAction,
+pub(crate) struct ChangeOutcome {
+    pub(crate) file: String,
+    pub(crate) line: usize,
+    pub(crate) action: ChangeAction,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StageSummary {
-    pub deleted: usize,
-    pub whole_files: usize,
-    pub accepted: usize,
-    pub skipped: usize,
+pub(crate) struct StageSummary {
+    pub(crate) deleted: usize,
+    pub(crate) whole_files: usize,
+    pub(crate) accepted: usize,
+    pub(crate) skipped: usize,
 }
 
-pub struct StagePlan {
+pub(crate) struct StagePlan {
     root: PathBuf,
     deleted: usize,
     whole_files: BTreeSet<String>,
@@ -49,7 +49,7 @@ pub struct StagePlan {
 }
 
 impl StagePlan {
-    pub fn summary(&self) -> StageSummary {
+    pub(crate) fn summary(&self) -> StageSummary {
         StageSummary {
             deleted: self.deleted,
             whole_files: self.whole_count,
@@ -58,11 +58,11 @@ impl StagePlan {
         }
     }
 
-    pub fn outcomes(&self) -> &[ChangeOutcome] {
+    pub(crate) fn outcomes(&self) -> &[ChangeOutcome] {
         &self.outcomes
     }
 
-    pub fn apply(self) -> Result<(), AppError> {
+    pub(crate) fn apply(self) -> Result<(), AppError> {
         if !self.whole_files.is_empty() {
             git_stdin(
                 &self.root,
@@ -80,7 +80,7 @@ impl StagePlan {
     }
 }
 
-pub fn plan(root: &Path) -> Result<StagePlan, AppError> {
+pub(crate) fn plan(root: &Path) -> Result<StagePlan, AppError> {
     let deleted = git_z(root, &["ls-files", "--deleted", "-z"])?;
     let modified = git_z(root, &["diff", "--name-only", "--diff-filter=ACMRT", "-z"])?;
     let untracked = git_z(root, &["ls-files", "--others", "--exclude-standard", "-z"])?;

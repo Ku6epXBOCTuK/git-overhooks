@@ -5,7 +5,7 @@ use std::process::{ExitCode, ExitStatus, Termination};
 use thiserror::Error;
 
 #[derive(Error, Debug)]
-pub enum AppError {
+pub(crate) enum AppError {
     #[error("IO error: {0}")]
     Io(#[from] std::io::Error),
 
@@ -23,9 +23,6 @@ pub enum AppError {
 
     #[error("Home directory not found")]
     HomeNotFound,
-
-    #[error("Internal error")]
-    InternalError,
 
     #[error("git {command} failed: {detail}")]
     GitFailed { command: String, detail: String },
@@ -68,7 +65,6 @@ pub(crate) enum AppExitCode {
     HooksPathDrift = 2,
     HomeNotFound = 10,
     GitError = 11,
-    InternalError = 12,
 }
 
 impl From<AppExitCode> for ExitCode {
@@ -78,12 +74,12 @@ impl From<AppExitCode> for ExitCode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FailureCode(NonZeroU8);
+pub(crate) struct FailureCode(NonZeroU8);
 
 impl FailureCode {
-    pub const GENERIC: Self = Self(NonZeroU8::MIN);
+    pub(crate) const GENERIC: Self = Self(NonZeroU8::MIN);
 
-    pub fn from_status(status: &ExitStatus) -> Self {
+    pub(crate) fn from_status(status: ExitStatus) -> Self {
         Self::from_code(status.code())
     }
 
@@ -92,7 +88,7 @@ impl FailureCode {
         Self(NonZeroU8::new(code).unwrap_or(Self::GENERIC.0))
     }
 
-    pub fn get(self) -> u8 {
+    pub(crate) fn get(self) -> u8 {
         self.0.get()
     }
 }
@@ -121,7 +117,6 @@ impl AppError {
             | Self::ShNotFound
             | Self::NotAGitRepository => ExitCode::from(AppExitCode::GitError),
             Self::HomeNotFound => ExitCode::from(AppExitCode::HomeNotFound),
-            Self::InternalError => ExitCode::from(AppExitCode::InternalError),
             Self::Io(_)
             | Self::Access { .. }
             | Self::Unknown(_)
@@ -132,7 +127,7 @@ impl AppError {
     }
 }
 
-pub struct Exit(pub Result<(), AppError>);
+pub(crate) struct Exit(pub Result<(), AppError>);
 
 impl From<Result<(), AppError>> for Exit {
     fn from(result: Result<(), AppError>) -> Self {

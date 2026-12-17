@@ -1,32 +1,60 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DocPolicy {
-    None,
-    JsDoc { plain_allowed: bool },
-    RustDoc { plain_allowed: bool },
+pub(crate) enum PlainDocs {
+    Allowed,
+    Forbidden,
 }
 
-impl DocPolicy {
-    pub fn none() -> Self {
-        Self::None
-    }
-
-    pub fn jsdoc(plain_allowed: bool) -> Self {
-        Self::JsDoc { plain_allowed }
-    }
-
-    pub fn rustdoc(plain_allowed: bool) -> Self {
-        Self::RustDoc { plain_allowed }
+impl PlainDocs {
+    fn allows(self) -> bool {
+        matches!(self, Self::Allowed)
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Marker {
+pub(crate) enum DocPolicy {
+    None,
+    JsDoc { plain_allowed: PlainDocs },
+    RustDoc { plain_allowed: PlainDocs },
+}
+
+impl DocPolicy {
+    pub(crate) fn none() -> Self {
+        Self::None
+    }
+
+    pub(crate) fn jsdoc() -> Self {
+        Self::JsDoc {
+            plain_allowed: PlainDocs::Forbidden,
+        }
+    }
+
+    pub(crate) fn rustdoc() -> Self {
+        Self::RustDoc {
+            plain_allowed: PlainDocs::Forbidden,
+        }
+    }
+
+    pub(crate) fn with_plain(self, plain: PlainDocs) -> Self {
+        match self {
+            Self::JsDoc { .. } => Self::JsDoc {
+                plain_allowed: plain,
+            },
+            Self::RustDoc { .. } => Self::RustDoc {
+                plain_allowed: plain,
+            },
+            Self::None => Self::None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Marker {
     Plain,
     Bang,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Signal {
+pub(crate) enum Signal {
     Tag,
     Link,
     Code,
@@ -73,10 +101,7 @@ fn has_block_tag(line: &str) -> bool {
 fn has_inline_link(line: &str) -> bool {
     line.match_indices("{@").any(|(start, _)| {
         let after = &line[start + 2..];
-        let name_len = after
-            .bytes()
-            .take_while(|byte| byte.is_ascii_alphanumeric())
-            .count();
+        let name_len = after.bytes().take_while(u8::is_ascii_alphanumeric).count();
         let name = &after[..name_len];
         let boundary = after[name_len..].chars().next();
         JSDOC_LINKS.contains(&name) && boundary.is_none_or(|ch| ch.is_whitespace() || ch == '}')
@@ -110,7 +135,7 @@ fn has_type_brace(line: &str) -> bool {
 
 // NOTE: the marker alone is not proof of documentation: a plain note is often
 // wrapped into a `/** */`. A real doc carries a tag, type, link or code.
-pub fn signal(contents: &[String]) -> Option<Signal> {
+pub(crate) fn signal(contents: &[String]) -> Option<Signal> {
     for line in contents {
         let line = strip_block_decoration(line);
         let line = line.trim();
@@ -167,7 +192,7 @@ fn is_rust_param_line(line: &str) -> bool {
 // NOTE: a bare `/// note` is a note, not documentation. rustdoc markers only
 // become documentation when the body carries a section, code, a link or a
 // parameter description, the same way a JSDoc block needs a signal.
-pub fn rust_signal(contents: &[String]) -> Option<Signal> {
+pub(crate) fn rust_signal(contents: &[String]) -> Option<Signal> {
     for raw in contents {
         let cleaned = strip_block_decoration(raw);
         let line = cleaned.trim();
@@ -373,7 +398,7 @@ fn is_public_rust_declaration(line: Option<&str>) -> bool {
 
 // NOTE: a tag alone can disguise a note as JSDoc; a detached block documents
 // nothing in TypeScript, so both the tagged and plain paths need attachment.
-pub fn is_documentation(
+pub(crate) fn is_documentation(
     contents: &[String],
     next: Option<&str>,
     marker: Marker,
@@ -383,12 +408,14 @@ pub fn is_documentation(
         DocPolicy::None => false,
         DocPolicy::JsDoc { plain_allowed } => {
             is_attached_to_declaration(next)
-                && (signal(contents).is_some() || (marker == Marker::Plain && plain_allowed))
+                && (signal(contents).is_some()
+                    || (marker == Marker::Plain && plain_allowed.allows()))
         }
         DocPolicy::RustDoc { plain_allowed } => {
             let attached = marker == Marker::Bang || is_public_rust_declaration(next);
             attached
-                && (rust_signal(contents).is_some() || (marker == Marker::Plain && plain_allowed))
+                && (rust_signal(contents).is_some()
+                    || (marker == Marker::Plain && plain_allowed.allows()))
         }
     }
 }
@@ -401,12 +428,17 @@ mod tests {
         lines.iter().map(|line| (*line).to_string()).collect()
     }
 
-    fn documented(lines: &[&str], next: Option<&str>, marker: Marker, plain_allowed: bool) -> bool {
+    fn documented(
+        lines: &[&str],
+        next: Option<&str>,
+        marker: Marker,
+        plain_allowed: PlainDocs,
+    ) -> bool {
         is_documentation(
             &contents(lines),
             next,
             marker,
-            DocPolicy::jsdoc(plain_allowed),
+            DocPolicy::jsdoc().with_plain(plain_allowed),
         )
     }
 
@@ -472,7 +504,7 @@ mod tests {
             &["* @deprecated use b"],
             Some("let x = 1;"),
             Marker::Plain,
-            false
+            PlainDocs::Forbidden
         ));
     }
 
@@ -482,7 +514,7 @@ mod tests {
             &["* @description Text."],
             Some(""),
             Marker::Plain,
-            false
+            PlainDocs::Forbidden
         ));
     }
 
@@ -492,7 +524,7 @@ mod tests {
             &["* @returns Text."],
             Some("return value;"),
             Marker::Plain,
-            false
+            PlainDocs::Forbidden
         ));
     }
 
@@ -502,19 +534,19 @@ mod tests {
             &["* Text on the button."],
             Some("label?: string;"),
             Marker::Plain,
-            true
+            PlainDocs::Allowed
         ));
         assert!(!documented(
             &["* Text on the button."],
             Some("label?: string;"),
             Marker::Plain,
-            false
+            PlainDocs::Forbidden
         ));
         assert!(!documented(
             &["* Text on the button."],
             Some(""),
             Marker::Plain,
-            true
+            PlainDocs::Allowed
         ));
     }
 
@@ -524,7 +556,7 @@ mod tests {
             &["* terse"],
             Some("export const size = 16;"),
             Marker::Bang,
-            true
+            PlainDocs::Allowed
         ));
     }
 
@@ -536,7 +568,12 @@ mod tests {
             "interface Props {",
         ] {
             assert!(
-                documented(&["* @returns void"], Some(next), Marker::Plain, false),
+                documented(
+                    &["* @returns void"],
+                    Some(next),
+                    Marker::Plain,
+                    PlainDocs::Forbidden
+                ),
                 "{next}"
             );
         }
@@ -548,7 +585,7 @@ mod tests {
             &["* @param a"],
             Some("  label?: string;"),
             Marker::Plain,
-            false
+            PlainDocs::Forbidden
         ));
     }
 
@@ -597,13 +634,13 @@ mod tests {
             &contents(&[" # Examples"]),
             Some("pub fn f() {}"),
             Marker::Plain,
-            DocPolicy::rustdoc(false)
+            DocPolicy::rustdoc()
         ));
         assert!(is_documentation(
             &contents(&[" ```rust"]),
             None,
             Marker::Bang,
-            DocPolicy::rustdoc(false)
+            DocPolicy::rustdoc()
         ));
     }
 
@@ -643,19 +680,19 @@ mod tests {
             &contents(&[" # Examples"]),
             Some("fn internal() {}"),
             Marker::Plain,
-            DocPolicy::rustdoc(false)
+            DocPolicy::rustdoc()
         ));
         assert!(!is_documentation(
             &contents(&[" # Examples"]),
             Some(""),
             Marker::Plain,
-            DocPolicy::rustdoc(false)
+            DocPolicy::rustdoc()
         ));
         assert!(!is_documentation(
             &contents(&[" # Examples"]),
             Some("    let x = 1;"),
             Marker::Plain,
-            DocPolicy::rustdoc(false)
+            DocPolicy::rustdoc()
         ));
     }
 
@@ -665,7 +702,7 @@ mod tests {
             &contents(&[" note"]),
             Some("fn internal() {}"),
             Marker::Plain,
-            DocPolicy::rustdoc(false)
+            DocPolicy::rustdoc()
         ));
     }
 
@@ -675,19 +712,19 @@ mod tests {
             &contents(&[" note"]),
             Some("pub fn f() {}"),
             Marker::Plain,
-            DocPolicy::rustdoc(true)
+            DocPolicy::rustdoc().with_plain(PlainDocs::Allowed)
         ));
         assert!(!is_documentation(
             &contents(&[" note"]),
             Some("fn internal() {}"),
             Marker::Plain,
-            DocPolicy::rustdoc(true)
+            DocPolicy::rustdoc().with_plain(PlainDocs::Allowed)
         ));
         assert!(!is_documentation(
             &contents(&[" note"]),
             None,
             Marker::Bang,
-            DocPolicy::rustdoc(true)
+            DocPolicy::rustdoc().with_plain(PlainDocs::Allowed)
         ));
     }
 }

@@ -22,8 +22,7 @@ impl LineIndex {
             let end = bytes[start..]
                 .iter()
                 .position(|byte| *byte == b'\n')
-                .map(|offset| start + offset)
-                .unwrap_or(bytes.len());
+                .map_or(bytes.len(), |offset| start + offset);
             lines.push((start, end));
             start = end + 1;
         }
@@ -38,8 +37,7 @@ impl LineIndex {
         slice
             .char_indices()
             .nth(column)
-            .map(|(offset, _)| start + offset)
-            .unwrap_or(end)
+            .map_or(end, |(offset, _)| start + offset)
     }
 }
 
@@ -60,7 +58,7 @@ struct Collector<'a> {
     parent: Option<usize>,
 }
 
-impl<'a> Collector<'a> {
+impl Collector<'_> {
     fn range<T: Spanned>(&self, node: &T) -> Range<usize> {
         span_range(node.span(), self.source, &self.lines)
     }
@@ -119,8 +117,7 @@ impl<'a> Collector<'a> {
             .iter()
             .map(|attr| self.range(attr).start)
             .min()
-            .map(|attr_start| attr_start.min(range.start))
-            .unwrap_or(range.start);
+            .map_or(range.start, |attr_start| attr_start.min(range.start));
         start..range.end
     }
 
@@ -142,8 +139,7 @@ impl<'a> Collector<'a> {
         let start = vis
             .map(|vis| self.range(vis))
             .filter(|range| range.start < range.end && range.start < sig_start)
-            .map(|range| range.start)
-            .unwrap_or(sig_start);
+            .map_or(sig_start, |range| range.start);
         self.add(NodeKind::Signature, start..block_start);
         self.add_function_attributes(attrs);
     }
@@ -288,11 +284,10 @@ impl<'ast> Visit<'ast> for Collector<'_> {
     }
 
     fn visit_trait_item_fn(&mut self, item: &'ast syn::TraitItemFn) {
-        let end = item
-            .default
-            .as_ref()
-            .map(|block| self.token_range(block.brace_token.span.open()).start)
-            .unwrap_or_else(|| self.range(&item.sig).end);
+        let end = item.default.as_ref().map_or_else(
+            || self.range(&item.sig).end,
+            |block| self.token_range(block.brace_token.span.open()).start,
+        );
         let start = self.range(&item.sig).start;
         let previous = self.begin_function(&item.attrs, self.range(item));
         self.add_function_attributes(&item.attrs);
@@ -377,7 +372,7 @@ impl<'ast> Visit<'ast> for Collector<'_> {
     }
 }
 
-pub fn parse(source: &str) -> Option<SyntaxModel> {
+pub(super) fn parse(source: &str) -> Option<SyntaxModel> {
     if source.starts_with('\u{feff}') || (source.starts_with("#!") && !source.starts_with("#![")) {
         return None;
     }
@@ -446,8 +441,7 @@ fn collect_tokens(
                 let range = span_range(ident.span(), source, lines);
                 let text = source
                     .get(range.clone())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| ident.to_string());
+                    .map_or_else(|| ident.to_string(), str::to_string);
                 let callee = callees
                     .iter()
                     .any(|(start, end)| *start <= range.start && range.end <= *end);
@@ -462,8 +456,7 @@ fn collect_tokens(
                 let range = span_range(punct.span(), source, lines);
                 let text = source
                     .get(range.clone())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| punct.as_char().to_string());
+                    .map_or_else(|| punct.as_char().to_string(), str::to_string);
                 tokens.push(SourceToken {
                     text,
                     span: range,
@@ -475,8 +468,7 @@ fn collect_tokens(
                 let range = span_range(literal.span(), source, lines);
                 let text = source
                     .get(range.clone())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| literal.to_string());
+                    .map_or_else(|| literal.to_string(), str::to_string);
                 tokens.push(SourceToken {
                     text,
                     span: range,

@@ -69,7 +69,10 @@ fn children(nodes: &[SyntaxNode]) -> Vec<Vec<usize>> {
     children
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "aligns two syntax models with their node and child indexes"
+)]
 fn align_children(
     old_source: &str,
     new_source: &str,

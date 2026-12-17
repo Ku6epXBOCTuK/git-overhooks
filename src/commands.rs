@@ -10,6 +10,7 @@ use crate::{
     commands::install::{InstallArgs, command_install},
     commands::run::{RunArgs, command_run},
     commands::uninstall::{UninstallArgs, command_uninstall},
+    common::AppPaths,
     error::AppError,
     hooks,
     hooks::sources,
@@ -44,11 +45,11 @@ mod uninstall;
 {all-args}{after-help}
 "
 )]
-pub struct Cli {
+pub(crate) struct Cli {
     #[clap(subcommand)]
     command: Commands,
     #[command(flatten)]
-    pub verbosity: Verbosity,
+    pub(crate) verbosity: Verbosity,
 }
 
 #[derive(Subcommand, Debug)]
@@ -322,24 +323,24 @@ EXIT CODE
     Commit(CommitArgs),
 }
 
-pub fn run(cli: Cli) -> Result<(), AppError> {
+pub(crate) fn run(cli: Cli, app: &AppPaths) -> Result<(), AppError> {
     match cli.command {
-        Commands::Install(args) => command_install(&args),
-        Commands::Uninstall(args) => command_uninstall(&args),
+        Commands::Install(args) => command_install(&args, app),
+        Commands::Uninstall(args) => command_uninstall(&args, app),
         Commands::InitRepo => command_init_repo(),
-        Commands::Comments(args) => command_comments(&args),
-        Commands::Ascii(args) => command_ascii(&args),
-        Commands::Ignore(args) => command_ignore(&args),
-        Commands::Unignore(args) => command_unignore(&args),
-        Commands::Check(args) => command_check(&args),
+        Commands::Comments(args) => command_comments(&args, app),
+        Commands::Ascii(args) => command_ascii(&args, app),
+        Commands::Ignore(args) => command_ignore(&args, app),
+        Commands::Unignore(args) => command_unignore(&args, app),
+        Commands::Check(args) => command_check(&args, app),
         #[cfg(unix)]
-        Commands::FixPerms(args) => command_fix_perms(&args),
+        Commands::FixPerms(args) => command_fix_perms(&args, app),
         #[cfg(not(unix))]
         Commands::FixPerms(args) => {
             command_fix_perms(&args);
             Ok(())
         }
-        Commands::Run(args) => command_run(&args),
+        Commands::Run(args) => command_run(&args, app),
         Commands::Auto(args) => command_auto(&args),
         Commands::Commit(args) => command_commit(&args),
     }
@@ -372,7 +373,7 @@ mod tests {
     #[test]
     fn comments_rejects_staged_write() {
         let cli = Cli::try_parse_from(["goh", "comments", "--staged", "--write"]).unwrap();
-        let err = run(cli).unwrap_err();
+        let err = run(cli, &crate::common::test_app("commands")).unwrap_err();
         assert!(err.to_string().contains("--staged"), "{err}");
     }
 

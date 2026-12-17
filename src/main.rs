@@ -2,7 +2,7 @@ use std::fs;
 
 use crate::{
     commands::{Cli, run},
-    common::APP_DIR,
+    common::AppPaths,
     error::{AppError, Exit},
 };
 use clap::Parser;
@@ -29,13 +29,12 @@ mod staging;
 mod syntax;
 mod walk;
 
-fn setup() -> Result<(), AppError> {
+fn setup() -> Result<AppPaths, AppError> {
     let path = dirs::home_dir().ok_or(AppError::HomeNotFound)?;
     let path = path.join(".config").join("goh");
     fs::create_dir_all(&path)?;
-    APP_DIR.set(path).map_err(|_| AppError::InternalError)?;
 
-    Ok(())
+    Ok(AppPaths::new(path))
 }
 
 fn main() -> Exit {
@@ -60,9 +59,10 @@ fn main() -> Exit {
 
     info!("App started...");
 
-    if let Err(err) = setup() {
-        return Exit(Err(err));
-    }
+    let app = match setup() {
+        Ok(app) => app,
+        Err(err) => return Exit(Err(err)),
+    };
 
-    run(cli).into()
+    run(cli, &app).into()
 }

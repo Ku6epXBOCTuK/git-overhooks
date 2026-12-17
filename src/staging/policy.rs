@@ -69,7 +69,9 @@ impl FilePolicy {
 
 fn is_whole_file(name: &str) -> bool {
     WHOLE_FILE_NAMES.contains(&name)
-        || name.ends_with(".lock")
+        || std::path::Path::new(name)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("lock"))
         || name.ends_with("-lock.json")
         || name.ends_with("-lock.yaml")
         || name.ends_with("-lock.toml")

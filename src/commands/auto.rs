@@ -8,12 +8,12 @@ use crate::{
 };
 
 #[derive(Args, Debug)]
-pub struct AutoArgs {
+pub(super) struct AutoArgs {
     #[arg(long, help = "Show the change decision without changing the index")]
-    pub dry_run: bool,
+    pub(crate) dry_run: bool,
 }
 
-pub fn command_auto(args: &AutoArgs) -> Result<(), AppError> {
+pub(super) fn command_auto(args: &AutoArgs) -> Result<(), AppError> {
     let paths = RepoPaths::discover()?;
     let plan = staging::plan(&paths.root)?;
 

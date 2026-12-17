@@ -3,12 +3,12 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use crate::{comments::config, error::AppError, git_util};
+use crate::{comments::config, common::AppPaths, error::AppError, git_util};
 
-pub mod runner;
-pub mod sources;
+pub(crate) mod runner;
+pub(crate) mod sources;
 
-pub const WILDCARD: &str = "*";
+pub(crate) const WILDCARD: &str = "*";
 
 macro_rules! checks {
     ($($variant:ident {
@@ -19,52 +19,56 @@ macro_rules! checks {
         run: $run:path,
     }),+ $(,)?) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-        pub enum Check {
+        pub(crate) enum Check {
             $( $variant ),+
         }
 
         impl Check {
-            pub const COUNT: usize = [$( stringify!($variant) ),+].len();
-            pub const ALL: [Self; Self::COUNT] = [$( Self::$variant ),+];
+            pub(crate) const COUNT: usize = [$( stringify!($variant) ),+].len();
+            pub(crate) const ALL: [Self; Self::COUNT] = [$( Self::$variant ),+];
 
-            pub const fn name(self) -> &'static str {
+            pub(crate) const fn name(self) -> &'static str {
                 match self {
                     $( Self::$variant => $name ),+
                 }
             }
 
-            pub const fn script_name(self) -> &'static str {
+            pub(crate) const fn script_name(self) -> &'static str {
                 match self {
                     $( Self::$variant => $script ),+
                 }
             }
 
-            pub const fn hook_name(self) -> &'static str {
+            pub(crate) const fn hook_name(self) -> &'static str {
                 match self {
                     $( Self::$variant => $hook ),+
                 }
             }
 
-            pub const fn description(self) -> &'static str {
+            pub(crate) const fn description(self) -> &'static str {
                 match self {
                     $( Self::$variant => $description ),+
                 }
             }
 
-            pub fn run(self, root: &Path) -> Result<(), AppError> {
+            pub(crate) fn run(
+                self,
+                root: &Path,
+                app: &AppPaths,
+            ) -> Result<(), AppError> {
                 match self {
-                    $( Self::$variant => $run(root) ),+
+                    $( Self::$variant => $run(root, app) ),+
                 }
             }
 
-            pub fn parse(name: &str) -> Option<Self> {
+            pub(crate) fn parse(name: &str) -> Option<Self> {
                 let name = name.trim().to_ascii_lowercase();
                 Self::ALL
                     .into_iter()
                     .find(|check| check.name() == name.as_str())
             }
 
-            pub fn from_script(file_name: &str) -> Option<Self> {
+            pub(crate) fn from_script(file_name: &str) -> Option<Self> {
                 Self::ALL
                     .into_iter()
                     .find(|check| check.script_name() == file_name)
@@ -97,7 +101,7 @@ checks! {
     },
 }
 
-pub fn expected() -> String {
+pub(crate) fn expected() -> String {
     Check::ALL
         .iter()
         .map(|check| check.name())
@@ -105,11 +109,11 @@ pub fn expected() -> String {
         .join(", ")
 }
 
-pub fn expected_with_wildcard() -> String {
+pub(crate) fn expected_with_wildcard() -> String {
     format!("{} or {}", expected(), WILDCARD)
 }
 
-pub fn help_rows() -> String {
+pub(crate) fn help_rows() -> String {
     let width = Check::ALL
         .iter()
         .map(|check| check.name().len())
@@ -133,7 +137,7 @@ pub fn help_rows() -> String {
 
 #[derive(Debug, Default, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct HooksFile {
+pub(crate) struct HooksFile {
     #[serde(default)]
     disabled: Option<Vec<String>>,
     #[serde(default)]
@@ -141,13 +145,13 @@ pub struct HooksFile {
 }
 
 #[derive(Debug, Default, Clone)]
-pub struct HooksConfig {
+pub(crate) struct HooksConfig {
     disabled: Vec<String>,
     repos: BTreeMap<String, Vec<String>>,
 }
 
 impl HooksConfig {
-    pub fn load(global: Option<&Path>, project: Option<&Path>) -> Result<Self, AppError> {
+    pub(crate) fn load(global: Option<&Path>, project: Option<&Path>) -> Result<Self, AppError> {
         let mut config = Self::default();
 
         for path in [global, project].into_iter().flatten() {
@@ -161,12 +165,10 @@ impl HooksConfig {
         Ok(config)
     }
 
-    pub fn load_repo(root: &Path) -> Result<Self, AppError> {
-        let global = crate::common::APP_DIR
-            .get()
-            .map(|dir| dir.join(crate::common::CONFIG_FILE));
+    pub(crate) fn load_repo(root: &Path, app: &AppPaths) -> Result<Self, AppError> {
+        let global = app.dir().join(crate::common::CONFIG_FILE);
         let project = root.join(crate::common::CONFIG_FILE);
-        Self::load(global.as_deref(), Some(&project))
+        Self::load(Some(&global), Some(&project))
     }
 
     /// NOTE: the project file wins over the global one per setting: a project
@@ -186,7 +188,7 @@ impl HooksConfig {
         Ok(())
     }
 
-    pub fn is_disabled(&self, repo: &str, path: &str, check: Check) -> bool {
+    pub(crate) fn is_disabled(&self, repo: &str, path: &str, check: Check) -> bool {
         if hits(&self.disabled, check) {
             return true;
         }
@@ -220,7 +222,7 @@ fn validate(checks: Vec<String>, section: &str, path: &Path) -> Result<Vec<Strin
     Ok(checks)
 }
 
-pub fn repo_key(root: &Path) -> String {
+pub(crate) fn repo_key(root: &Path) -> String {
     let remote = git_util::git(root, &["config", "--get", "remote.origin.url"])
         .ok()
         .and_then(|lines| lines.into_iter().next());
@@ -231,7 +233,7 @@ pub fn repo_key(root: &Path) -> String {
         .unwrap_or_else(|| path_key(root))
 }
 
-pub fn normalize_key(raw: &str) -> String {
+pub(crate) fn normalize_key(raw: &str) -> String {
     let raw = raw.trim();
     normalize_remote(raw).unwrap_or_else(|| {
         let path = Path::new(raw);
@@ -289,7 +291,7 @@ pub(crate) fn path_key(path: &Path) -> String {
 
 /// NOTE: the key covers everything below the folder, not the folder itself:
 /// a repository rooted exactly there is ignored by its own key instead.
-pub fn folder_key(path: &Path) -> Result<String, AppError> {
+pub(crate) fn folder_key(path: &Path) -> Result<String, AppError> {
     let path = dunce::canonicalize(path)
         .map_err(|_| AppError::InvalidArgument(format!("folder not found: {}", path.display())))?;
     let path = path.to_string_lossy().replace('\\', "/");

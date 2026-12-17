@@ -7,12 +7,12 @@ use crate::ignore::Ignores;
 const MAX_FILE_SIZE: u64 = 1024 * 1024;
 
 #[derive(Debug, Default)]
-pub struct WalkResult {
-    pub files: Vec<String>,
-    pub skipped_repositories: Vec<String>,
+pub(crate) struct WalkResult {
+    pub(crate) files: Vec<String>,
+    pub(crate) skipped_repositories: Vec<String>,
 }
 
-pub fn collect(root: &Path, ignores: &mut Ignores) -> WalkResult {
+pub(crate) fn collect(root: &Path, ignores: &mut Ignores) -> WalkResult {
     let mut files = BTreeSet::new();
     let mut skipped = Vec::new();
     let mut dirs = vec![root.to_path_buf()];
@@ -98,17 +98,17 @@ fn is_repository(dir: &Path) -> bool {
 /// NOTE: git reports files of a nested repository as untracked ones, so they
 /// are filtered out by path, the same way the walk skips them.
 #[derive(Default)]
-pub struct NestedFilter {
+pub(crate) struct NestedFilter {
     repositories: HashSet<PathBuf>,
     checked: HashSet<PathBuf>,
 }
 
 impl NestedFilter {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
-    pub fn nested_repository(&mut self, root: &Path, relative_path: &str) -> Option<String> {
+    pub(crate) fn nested_repository(&mut self, root: &Path, relative_path: &str) -> Option<String> {
         let mut dir = root.join(relative_path);
         dir.pop();
 

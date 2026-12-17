@@ -8,12 +8,12 @@ use crate::{
     syntax::Language,
 };
 
-pub mod js;
-pub mod rs;
+pub(crate) mod js;
+pub(crate) mod rs;
 
 /// NOTE: dispatch by language; languages without a scanner produce no
 /// findings until one is added.
-pub fn check(language: Language, source: &str, file: &str) -> Vec<Finding> {
+pub(crate) fn check(language: Language, source: &str, file: &str) -> Vec<Finding> {
     match language {
         Language::JsTs => js::check(source, file),
         Language::Rust => rs::check(source, file),
@@ -21,11 +21,11 @@ pub fn check(language: Language, source: &str, file: &str) -> Vec<Finding> {
     }
 }
 
-pub fn js_ts_extensions() -> Vec<&'static str> {
+pub(crate) fn js_ts_extensions() -> Vec<&'static str> {
     extensions_of(Language::JsTs)
 }
 
-pub fn rust_extensions() -> Vec<&'static str> {
+pub(crate) fn rust_extensions() -> Vec<&'static str> {
     extensions_of(Language::Rust)
 }
 
@@ -36,7 +36,7 @@ fn extensions_of(language: Language) -> Vec<&'static str> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
+pub(crate) enum Kind {
     // NOTE: Name of a test: it("...") or the function of a #[test].
     Title,
     // NOTE: Message text of an assertion.
@@ -44,12 +44,12 @@ pub enum Kind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Finding {
-    pub file: String,
-    pub line: usize,
-    pub kind: Kind,
+pub(crate) struct Finding {
+    pub(crate) file: String,
+    pub(crate) line: usize,
+    pub(crate) kind: Kind,
     // NOTE: The offending literal as it is written in the source.
-    pub text: String,
+    pub(crate) text: String,
 }
 
 const SNIPPET_MAX: usize = 60;
@@ -72,7 +72,7 @@ fn describe(finding: &Finding) -> String {
     }
 }
 
-pub fn print_report(findings: &[Finding], broken: &[String], skipped: &[String]) {
+pub(crate) fn print_report(findings: &[Finding], broken: &[String], skipped: &[String]) {
     let issues = findings.len() + broken.len();
     if issues == 0 {
         println!("[goh] ascii: ok");
@@ -96,7 +96,7 @@ pub fn print_report(findings: &[Finding], broken: &[String], skipped: &[String])
     }
 }
 
-pub fn scan(root: &Path, selection: &file_set::Selection) -> Result<ScanResult, AppError> {
+pub(crate) fn scan(root: &Path, selection: &file_set::Selection) -> Result<ScanResult, AppError> {
     let scan_mode = match selection.origin {
         SourceOrigin::Index => check::ScanMode::Index,
         SourceOrigin::Worktree => check::ScanMode::Worktree,
@@ -120,8 +120,8 @@ pub fn scan(root: &Path, selection: &file_set::Selection) -> Result<ScanResult, 
     ))
 }
 
-pub fn hook(root: &Path) -> Result<(), AppError> {
-    let selection = file_set::collect(root, file_set::Mode::Staged)?;
+pub(crate) fn hook(root: &Path, app: &crate::common::AppPaths) -> Result<(), AppError> {
+    let selection = file_set::collect(root, file_set::Mode::Staged, app)?;
     let (findings, broken, skipped) = scan(root, &selection)?;
     print_report(&findings, &broken, &skipped);
 
@@ -206,11 +206,6 @@ mod tests {
     use super::*;
     use std::fs;
 
-    fn set_app_dir(name: &str) {
-        let _ = crate::common::APP_DIR
-            .set(std::env::temp_dir().join(format!("{name}-{}", std::process::id())));
-    }
-
     fn repo(name: &str) -> std::path::PathBuf {
         let root = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
@@ -223,7 +218,7 @@ mod tests {
             files: files.iter().map(ToString::to_string).collect(),
             origin: crate::git_util::SourceOrigin::Worktree,
             skipped: Vec::new(),
-            ignores: check::goh_ignores(root),
+            ignores: check::goh_ignores(root, &crate::common::test_app("ascii")),
         }
     }
 
@@ -263,8 +258,6 @@ mod tests {
         fs::write(root.join("b.rs"), "#[test]\nfn проверка() {}\n").unwrap();
         fs::write(root.join("c.md"), "it(\"тест\");\n").unwrap();
 
-        set_app_dir("goh-ascii-app");
-
         let selected = selection(&root, &["a.test.ts", "b.rs", "c.md"]);
         let (findings, _, _) = scan(&root, &selected).unwrap();
         let mut names: Vec<&str> = findings
@@ -280,8 +273,6 @@ mod tests {
     #[test]
     fn every_js_ts_extension_is_checked() {
         let root = repo("goh-ascii-extensions");
-
-        set_app_dir("goh-ascii-extensions-app");
 
         for extension in js_ts_extensions() {
             let file = format!("a.test.{extension}");
@@ -304,8 +295,6 @@ mod tests {
         fs::write(root.join("a.test.ts"), b"it.todo(\"\xe2\xe2\xe2\")\n").unwrap();
         fs::write(root.join("video.ts"), b"G\x00\x00\x00binary\x00stream").unwrap();
         fs::write(root.join("ok.test.ts"), "it(\"fine\");\n").unwrap();
-
-        set_app_dir("goh-broken-app");
 
         let selected = selection(&root, &["a.test.ts", "video.ts", "ok.test.ts"]);
         let (findings, broken, _) = scan(&root, &selected).unwrap();

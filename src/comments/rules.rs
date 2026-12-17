@@ -7,11 +7,11 @@ use super::{
 };
 
 #[derive(Debug, Clone)]
-pub struct Head {
-    pub word: String,
-    pub word_end: usize,
-    pub zone_start: usize,
-    pub zone_end: usize,
+pub(crate) struct Head {
+    pub(crate) word: String,
+    pub(crate) word_end: usize,
+    pub(crate) zone_start: usize,
+    pub(crate) zone_end: usize,
 }
 
 fn is_word_byte(byte: u8) -> bool {
@@ -48,7 +48,13 @@ fn decoration_len(text: &str) -> Option<usize> {
     }
 }
 
-fn parse_head(line: &str, is_block: bool) -> Option<Head> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Layout {
+    Line,
+    Block,
+}
+
+fn parse_head(line: &str, layout: Layout) -> Option<Head> {
     let bytes = line.as_bytes();
     let mut index = 0;
 
@@ -56,7 +62,7 @@ fn parse_head(line: &str, is_block: bool) -> Option<Head> {
         index += 1;
     }
 
-    if is_block && bytes.get(index) == Some(&b'*') {
+    if layout == Layout::Block && bytes.get(index) == Some(&b'*') {
         index += 1;
         while index < bytes.len() && bytes[index].is_ascii_whitespace() {
             index += 1;
@@ -103,8 +109,8 @@ fn parse_head(line: &str, is_block: bool) -> Option<Head> {
     })
 }
 
-fn mark_truncated(line: &str, is_block: bool) -> String {
-    let label_end = match parse_head(line, is_block) {
+fn mark_truncated(line: &str, layout: Layout) -> String {
+    let label_end = match parse_head(line, layout) {
         Some(head) if !head.word.is_empty() => {
             let mut end = head.word_end;
             if line[end..].starts_with(':') {
@@ -119,7 +125,7 @@ fn mark_truncated(line: &str, is_block: bool) -> String {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Action {
+pub(crate) enum Action {
     NoKeyword,
     Normalized,
     Truncated { lines: usize, max: usize },
@@ -128,25 +134,25 @@ pub enum Action {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TextEdit {
-    pub span: Span,
-    pub replacement: String,
+pub(crate) struct TextEdit {
+    pub(crate) span: Span,
+    pub(crate) replacement: String,
 }
 
 #[derive(Debug, Clone)]
-pub struct Keyword {
-    pub raw: String,
-    pub canonical: String,
+pub(crate) struct Keyword {
+    pub(crate) raw: String,
+    pub(crate) canonical: String,
 }
 
 #[derive(Debug, Clone)]
-pub struct Outcome {
-    pub actions: Vec<Action>,
-    pub keyword: Option<Keyword>,
-    pub edits: Vec<TextEdit>,
+pub(crate) struct Outcome {
+    pub(crate) actions: Vec<Action>,
+    pub(crate) keyword: Option<Keyword>,
+    pub(crate) edits: Vec<TextEdit>,
 }
 
-pub fn apply(block: &CommentBlock, config: &CommentConfig, language: Language) -> Outcome {
+pub(crate) fn apply(block: &CommentBlock, config: &CommentConfig, language: Language) -> Outcome {
     if block.kind == CommentKind::RustDoc {
         let actions = if block.lines.iter().any(|line| !line.text.is_ascii()) {
             vec![Action::DocNonAscii]
@@ -165,16 +171,20 @@ pub fn apply(block: &CommentBlock, config: &CommentConfig, language: Language) -
         effective -= 1;
     }
 
-    let is_block = block.is_block();
+    let layout = if block.is_block() {
+        Layout::Block
+    } else {
+        Layout::Line
+    };
     let mut actions = Vec::new();
     let mut edits = Vec::new();
 
     let head = block.lines[..effective]
         .iter()
-        .position(|line| parse_head(&line.text, is_block).is_some())
+        .position(|line| parse_head(&line.text, layout).is_some())
         .unwrap_or(0);
 
-    let head_info = parse_head(&block.lines[head].text, is_block);
+    let head_info = parse_head(&block.lines[head].text, layout);
     let original_head = block.lines[head].text.clone();
     let mut head_text = original_head.clone();
 
@@ -215,7 +225,7 @@ pub fn apply(block: &CommentBlock, config: &CommentConfig, language: Language) -
 
     if effective - head > max {
         let lines = effective - head;
-        head_text = mark_truncated(&head_text, is_block);
+        head_text = mark_truncated(&head_text, layout);
         actions.push(Action::Truncated { lines, max });
         let last_kept = head + max - 1;
 
@@ -277,7 +287,7 @@ mod tests {
             language: Language::JsTs,
             line: &["//"],
             blocks: &[BlockDelimiters::C],
-            doc: DocPolicy::jsdoc(false),
+            doc: DocPolicy::jsdoc(),
             strings: StringStyle::default(),
         }
     }
@@ -308,8 +318,13 @@ mod tests {
 
     fn rust_outcome(source: &str) -> Outcome {
         let syntax = parser::syntax_for(crate::syntax::Language::Rust);
-        let block =
-            parser::parse_with_doc(source, &syntax, false, &Directives::default()).remove(0);
+        let block = parser::parse_with_doc(
+            source,
+            &syntax,
+            crate::comments::doc::PlainDocs::Forbidden,
+            &Directives::default(),
+        )
+        .remove(0);
         assert_eq!(block.kind, CommentKind::RustDoc);
         apply(&block, &CommentConfig::default(), syntax.language)
     }
@@ -464,7 +479,7 @@ mod tests {
         let source = "let x = 1; // NOTE: it\n";
         let (outcome, rendered) = outcome(source);
         assert_eq!(rendered, source);
-        assert!(outcome.edits.is_empty());
+        assert_eq!(outcome.edits, Vec::<TextEdit>::new());
     }
 
     #[test]

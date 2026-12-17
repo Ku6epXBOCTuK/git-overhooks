@@ -199,10 +199,7 @@ fn arrow_start(code: &[String], start: usize) -> Option<String> {
     }
     let equal = rest[name_len..].find('=')? + name_len;
     let after = rest[equal + 1..].trim_start();
-    let after = after
-        .strip_prefix("async ")
-        .map(str::trim_start)
-        .unwrap_or(after);
+    let after = after.strip_prefix("async ").map_or(after, str::trim_start);
     if !after.starts_with('(') {
         return None;
     }
@@ -276,8 +273,7 @@ fn signature_start(code: &[String], start: usize) -> Option<SignatureStart> {
         }
         let name = tokens
             .get(index + 1)
-            .map(|token| identifier_prefix(token))
-            .unwrap_or_default();
+            .map_or_default(|token| identifier_prefix(token));
         if name.is_empty() {
             continue;
         }

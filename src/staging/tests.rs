@@ -1084,7 +1084,6 @@ fn typescript_function_type_and_field_renames_are_staged() {
 fn rust_rename_updates_occurrences_across_files() {
     let root = repo("rename-across-files");
     let base_rs = "pub fn old_name() -> u32 {\n    1\n}\n";
-    let base_ts = "export function caller() {\n    return old_name();\n}\n";
     let base_use = "fn caller() -> u32 {\n    old_name()\n}\n";
     std::fs::write(root.join("a.rs"), base_rs).unwrap();
     std::fs::write(root.join("b.rs"), base_use).unwrap();
@@ -1094,7 +1093,6 @@ fn rust_rename_updates_occurrences_across_files() {
     let worktree_use = "fn caller() -> u32 {\n    new_name()\n}\n";
     std::fs::write(root.join("a.rs"), worktree_rs).unwrap();
     std::fs::write(root.join("b.rs"), worktree_use).unwrap();
-    let _ = base_ts;
 
     apply_plan(&root);
     assert_eq!(staged(&root, "a.rs"), worktree_rs);

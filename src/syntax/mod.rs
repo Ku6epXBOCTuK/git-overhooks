@@ -62,7 +62,7 @@ impl SourceAnalysis {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NodeKind {
+pub(crate) enum NodeKind {
     Declaration,
     Import,
     Signature,
@@ -92,11 +92,11 @@ impl NodeKind {
 }
 
 #[derive(Debug, Clone)]
-pub struct SyntaxNode {
-    pub kind: NodeKind,
-    pub span: Range<usize>,
-    pub parent: Option<usize>,
-    pub anchor: Option<Range<usize>>,
+pub(crate) struct SyntaxNode {
+    pub(crate) kind: NodeKind,
+    pub(crate) span: Range<usize>,
+    pub(crate) parent: Option<usize>,
+    pub(crate) anchor: Option<Range<usize>>,
 }
 
 impl SyntaxNode {
@@ -106,21 +106,21 @@ impl SyntaxNode {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SourceToken {
-    pub text: String,
-    pub span: Range<usize>,
-    pub renameable: bool,
-    pub callee: bool,
+pub(crate) struct SourceToken {
+    pub(crate) text: String,
+    pub(crate) span: Range<usize>,
+    pub(crate) renameable: bool,
+    pub(crate) callee: bool,
 }
 
 #[derive(Debug, Clone)]
-pub struct SyntaxModel {
+pub(crate) struct SyntaxModel {
     nodes: Vec<SyntaxNode>,
     tokens: Vec<SourceToken>,
 }
 
 impl SyntaxModel {
-    pub fn new(nodes: Vec<SyntaxNode>, tokens: Vec<SourceToken>) -> Self {
+    pub(crate) fn new(nodes: Vec<SyntaxNode>, tokens: Vec<SourceToken>) -> Self {
         Self { nodes, tokens }
     }
 

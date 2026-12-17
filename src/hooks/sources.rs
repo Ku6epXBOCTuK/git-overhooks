@@ -1,13 +1,13 @@
 use std::path::{Path, PathBuf};
 
 use crate::{
-    common::{GIT_HOOKS, HOOKS_DIR, REPO_HOOKS_DIR, app_dir, use_dir},
+    common::{AppPaths, GIT_HOOKS, HOOKS_DIR, REPO_HOOKS_DIR, use_dir},
     error::AppError,
     git_util::RepoPaths,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SourceKind {
+pub(crate) enum SourceKind {
     Global,
     WorkingCopy,
     Project,
@@ -16,7 +16,7 @@ pub enum SourceKind {
     Native,
 }
 
-pub const SOURCE_ORDER: [SourceKind; 6] = [
+pub(crate) const SOURCE_ORDER: [SourceKind; 6] = [
     SourceKind::Global,
     SourceKind::WorkingCopy,
     SourceKind::Project,
@@ -26,7 +26,7 @@ pub const SOURCE_ORDER: [SourceKind; 6] = [
 ];
 
 impl SourceKind {
-    pub const fn label(self) -> &'static str {
+    pub(crate) const fn label(self) -> &'static str {
         match self {
             Self::Global => "global",
             Self::WorkingCopy => "working copy",
@@ -77,24 +77,24 @@ impl SourceKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HookSource {
+pub(crate) enum HookSource {
     GlobalDir(PathBuf),
     Dir(PathBuf),
     File(PathBuf),
 }
 
 #[derive(Debug, Clone)]
-pub struct HookPaths {
-    pub global: PathBuf,
+pub(crate) struct HookPaths {
+    pub(crate) global: PathBuf,
     pub(crate) local: Option<PathBuf>,
     pub(crate) project: Option<PathBuf>,
-    pub root: Option<PathBuf>,
+    pub(crate) root: Option<PathBuf>,
     pub(crate) native_hooks: Option<PathBuf>,
 }
 
 impl HookPaths {
-    pub fn discover() -> Result<Self, AppError> {
-        let global = app_dir().join(HOOKS_DIR);
+    pub(crate) fn discover(app: &AppPaths) -> Result<Self, AppError> {
+        let global = app.dir().join(HOOKS_DIR);
         let repo = RepoPaths::discover_optional()?;
 
         Ok(Self {
@@ -106,7 +106,7 @@ impl HookPaths {
         })
     }
 
-    pub fn sources(&self, hook: &str) -> Vec<HookSource> {
+    pub(crate) fn sources(&self, hook: &str) -> Vec<HookSource> {
         SOURCE_ORDER
             .iter()
             .filter_map(|kind| kind.resolve(self, hook))
@@ -118,7 +118,7 @@ pub(crate) fn hook_dir(base: &Path, hook: &str) -> PathBuf {
     base.join(format!("{hook}.d"))
 }
 
-pub fn help_rows() -> String {
+pub(crate) fn help_rows() -> String {
     let width = SOURCE_ORDER
         .iter()
         .map(|kind| kind.label().len())
@@ -133,7 +133,7 @@ pub fn help_rows() -> String {
         .join("\n")
 }
 
-pub fn init_repo(repo: &RepoPaths) -> Result<(), AppError> {
+pub(crate) fn init_repo(repo: &RepoPaths) -> Result<(), AppError> {
     create_hook_dirs(&repo.root.join(REPO_HOOKS_DIR))?;
     create_hook_dirs(&repo.git_dir.join(REPO_HOOKS_DIR))?;
     Ok(())

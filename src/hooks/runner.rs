@@ -9,7 +9,7 @@ use std::{
 use tracing::{debug, info};
 
 use crate::{
-    common::warn_user,
+    common::{AppPaths, warn_user},
     error::{AppError, FailureCode},
     hooks::{
         self, Check, HooksConfig,
@@ -52,11 +52,11 @@ struct Resources {
 }
 
 impl Resources {
-    fn repo(&mut self, root: &Path) -> Result<Arc<RepoContext>, AppError> {
+    fn repo(&mut self, root: &Path, app: &AppPaths) -> Result<Arc<RepoContext>, AppError> {
         if let Some(repo) = &self.repo {
             return Ok(Arc::clone(repo));
         }
-        let repo = Arc::new(repo_context(root)?);
+        let repo = Arc::new(repo_context(root, app)?);
         self.repo = Some(Arc::clone(&repo));
         Ok(repo)
     }
@@ -74,10 +74,10 @@ impl Resources {
     }
 }
 
-fn repo_context(root: &Path) -> Result<RepoContext, AppError> {
+fn repo_context(root: &Path, app: &AppPaths) -> Result<RepoContext, AppError> {
     Ok(RepoContext {
         root: root.to_path_buf(),
-        config: HooksConfig::load_repo(root)?,
+        config: HooksConfig::load_repo(root, app)?,
         key: hooks::repo_key(root),
         path: hooks::path_key(root),
     })
@@ -130,11 +130,15 @@ fn merge_dir(
     named.into_iter().map(|(_, pending)| pending).collect()
 }
 
-fn materialize(pending: Pending, resources: &mut Resources) -> Result<Step, AppError> {
+fn materialize(
+    pending: Pending,
+    resources: &mut Resources,
+    app: &AppPaths,
+) -> Result<Step, AppError> {
     match pending {
         Pending::Builtin { check, root } => Ok(Step::Builtin {
             check,
-            repo: resources.repo(&root)?,
+            repo: resources.repo(&root, app)?,
         }),
         Pending::Script(path) => Ok(Step::Script {
             path,
@@ -143,7 +147,7 @@ fn materialize(pending: Pending, resources: &mut Resources) -> Result<Step, AppE
     }
 }
 
-fn collect_steps(paths: &HookPaths, hook: &str) -> Result<Vec<Step>, AppError> {
+fn collect_steps(paths: &HookPaths, hook: &str, app: &AppPaths) -> Result<Vec<Step>, AppError> {
     let mut resources = Resources::default();
     let mut steps = Vec::new();
 
@@ -157,16 +161,16 @@ fn collect_steps(paths: &HookPaths, hook: &str) -> Result<Vec<Step>, AppError> {
                         .map(move |check| (check, root.to_path_buf()))
                 });
                 for pending in merge_dir(builtins, list_sorted_files(&dir)) {
-                    steps.push(materialize(pending, &mut resources)?);
+                    steps.push(materialize(pending, &mut resources, app)?);
                 }
             }
             HookSource::Dir(dir) => {
                 for path in list_sorted_files(&dir) {
-                    steps.push(materialize(Pending::Script(path), &mut resources)?);
+                    steps.push(materialize(Pending::Script(path), &mut resources, app)?);
                 }
             }
             HookSource::File(path) => {
-                steps.push(materialize(Pending::Script(path), &mut resources)?);
+                steps.push(materialize(Pending::Script(path), &mut resources, app)?);
             }
         }
     }
@@ -234,7 +238,7 @@ fn run_script(shell: &Shell, script: &Path, args: &[String]) -> Result<(), AppEr
         .map_err(|err| AppError::Unknown(format!("failed to run {}: {err}", script.display())))?;
 
     if !status.success() {
-        let code = FailureCode::from_status(&status);
+        let code = FailureCode::from_status(status);
         info!("Script failed with code {code}: {}", script.display());
         return Err(AppError::HookFailed(code));
     }
@@ -242,10 +246,15 @@ fn run_script(shell: &Shell, script: &Path, args: &[String]) -> Result<(), AppEr
     Ok(())
 }
 
-pub fn run(paths: &HookPaths, hook: &str, args: &[String]) -> Result<(), AppError> {
+pub(crate) fn run(
+    paths: &HookPaths,
+    hook: &str,
+    args: &[String],
+    app: &AppPaths,
+) -> Result<(), AppError> {
     info!("Hook: {hook}");
 
-    let steps = collect_steps(paths, hook)?;
+    let steps = collect_steps(paths, hook, app)?;
     if steps.is_empty() {
         info!("no scripts for hook: {hook}");
         return Ok(());
@@ -262,7 +271,7 @@ pub fn run(paths: &HookPaths, hook: &str, args: &[String]) -> Result<(), AppErro
                     warn_user(format!("{}: ignored", check.name()));
                     continue;
                 }
-                check.run(&repo.root)?;
+                check.run(&repo.root, app)?;
             }
             Step::Script { path, shell } => {
                 warn_if_not_executable(&path);
@@ -348,6 +357,7 @@ mod tests {
             &fixture.paths,
             "pre-push",
             &["alpha".to_string(), "beta".to_string()],
+            &crate::common::test_app("runner"),
         );
 
         assert!(result.is_ok(), "{result:?}");
@@ -360,7 +370,13 @@ mod tests {
         fs::write(fixture.global_dir().join("00-fail.sh"), "exit 7\n").unwrap();
         fixture.global_script("01-later.sh", "later");
 
-        let error = run(&fixture.paths, "pre-push", &[]).unwrap_err();
+        let error = run(
+            &fixture.paths,
+            "pre-push",
+            &[],
+            &crate::common::test_app("runner"),
+        )
+        .unwrap_err();
 
         assert!(
             matches!(error, AppError::HookFailed(code) if code.get() == 7),
@@ -382,7 +398,12 @@ mod tests {
         .unwrap();
         fixture.paths.root = Some(root);
 
-        let result = run(&fixture.paths, "pre-push", &[]);
+        let result = run(
+            &fixture.paths,
+            "pre-push",
+            &[],
+            &crate::common::test_app("runner"),
+        );
 
         assert!(result.is_ok(), "{result:?}");
         assert_eq!(fixture.output(), "global:\n");
@@ -415,7 +436,12 @@ mod tests {
         fixture.paths.root = Some(root);
         fixture.paths.native_hooks = Some(native);
 
-        let result = run(&fixture.paths, "pre-push", &[]);
+        let result = run(
+            &fixture.paths,
+            "pre-push",
+            &[],
+            &crate::common::test_app("runner"),
+        );
 
         assert!(result.is_ok(), "{result:?}");
         assert_eq!(

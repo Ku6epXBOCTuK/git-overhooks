@@ -13,7 +13,7 @@ const TITLE_MODIFIERS: &[&str] = &[
     "retry",
 ];
 
-pub fn check(source: &str, file: &str) -> Vec<Finding> {
+pub(crate) fn check(source: &str, file: &str) -> Vec<Finding> {
     let tokens = tokenize(source);
     let mut findings = Vec::new();
 

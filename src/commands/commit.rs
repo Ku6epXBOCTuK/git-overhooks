@@ -7,7 +7,7 @@ use crate::{
 };
 
 #[derive(ValueEnum, Clone, Copy, Debug)]
-pub enum CommitType {
+pub(super) enum CommitType {
     Build,
     Chore,
     Ci,
@@ -40,20 +40,20 @@ impl CommitType {
 }
 
 #[derive(Args, Debug)]
-pub struct CommitArgs {
+pub(super) struct CommitArgs {
     #[arg(value_name = "TYPE", help = "Conventional commit type")]
-    pub commit_type: CommitType,
+    pub(crate) commit_type: CommitType,
     #[arg(value_name = "MESSAGE", help = "Commit subject, one line")]
-    pub message: String,
+    pub(crate) message: String,
     #[arg(value_name = "SCOPE", help = "Optional scope, e.g. parser")]
-    pub scope: Option<String>,
+    pub(crate) scope: Option<String>,
     #[arg(long, help = "Amend the previous commit")]
-    pub amend: bool,
+    pub(crate) amend: bool,
     #[arg(long, help = "Do not open an editor for the commit message")]
-    pub no_edit: bool,
+    pub(crate) no_edit: bool,
 }
 
-pub fn command_commit(args: &CommitArgs) -> Result<(), AppError> {
+pub(super) fn command_commit(args: &CommitArgs) -> Result<(), AppError> {
     let subject = conventional::subject(
         args.commit_type.as_str(),
         &args.message,
@@ -72,7 +72,7 @@ pub fn command_commit(args: &CommitArgs) -> Result<(), AppError> {
 
     let status = git_status(&paths.root, &git_args)?;
     if !status.success() {
-        return Err(AppError::CommitFailed(FailureCode::from_status(&status)));
+        return Err(AppError::CommitFailed(FailureCode::from_status(status)));
     }
     Ok(())
 }

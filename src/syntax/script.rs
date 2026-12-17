@@ -27,7 +27,7 @@ struct Collector<'a> {
     parent: Option<usize>,
 }
 
-impl<'a> Collector<'a> {
+impl Collector<'_> {
     fn enter(&mut self, parent: Option<usize>) -> Option<usize> {
         std::mem::replace(&mut self.parent, parent)
     }
@@ -78,7 +78,7 @@ impl<'a> Collector<'a> {
         let start = search_start as usize;
         let end = (end as usize).min(bytes.len());
         let open = (start..end).find(|index| bytes[*index] == b'(')?;
-        Some((open as u32, end as u32))
+        Some((u32::try_from(open).ok()?, u32::try_from(end).ok()?))
     }
 
     fn add_function(
@@ -190,11 +190,7 @@ impl<'a> Visit<'a> for Collector<'a> {
     }
 
     fn visit_function(&mut self, it: &Function<'a>, flags: ScopeFlags) {
-        let signature_end = it
-            .body
-            .as_ref()
-            .map(|body| body.span.start)
-            .unwrap_or(it.span.end);
+        let signature_end = it.body.as_ref().map_or(it.span.end, |body| body.span.start);
         let previous = self.add_function(it.span, it.span.start, signature_end);
         walk::walk_function(self, it, flags);
         self.leave(previous);
@@ -211,8 +207,7 @@ impl<'a> Visit<'a> for Collector<'a> {
         let search_start = it
             .type_arguments
             .as_ref()
-            .map(|arguments| arguments.span.end)
-            .unwrap_or_else(|| it.callee.span().end);
+            .map_or_else(|| it.callee.span().end, |arguments| arguments.span.end);
         let callee = it.callee.span();
         self.callees
             .push(callee.start as usize..callee.end as usize);
@@ -226,8 +221,7 @@ impl<'a> Visit<'a> for Collector<'a> {
         let search_start = it
             .type_arguments
             .as_ref()
-            .map(|arguments| arguments.span.end)
-            .unwrap_or_else(|| it.callee.span().end);
+            .map_or_else(|| it.callee.span().end, |arguments| arguments.span.end);
         let callee = it.callee.span();
         self.callees
             .push(callee.start as usize..callee.end as usize);
@@ -249,15 +243,17 @@ impl<'a> Visit<'a> for Collector<'a> {
         let start = bytes[object_end..property_start]
             .iter()
             .rposition(|byte| *byte == b'.')
-            .map(|offset| object_end + offset)
-            .unwrap_or(property_start);
-        self.add(NodeKind::MemberAccess, start as u32, it.property.span.end);
+            .map_or(property_start, |offset| object_end + offset);
+        let Ok(start) = u32::try_from(start) else {
+            return;
+        };
+        self.add(NodeKind::MemberAccess, start, it.property.span.end);
         self.add_role(it.property.span);
         walk::walk_static_member_expression(self, it);
     }
 }
 
-pub fn parse(source: &str, file: &str) -> Option<SyntaxModel> {
+pub(super) fn parse(source: &str, file: &str) -> Option<SyntaxModel> {
     let source_type = SourceType::from_path(Path::new(file)).ok()?;
     let allocator = Allocator::default();
     let parsed = Source::from_str(source, source_type, &allocator);
@@ -291,10 +287,7 @@ pub fn parse(source: &str, file: &str) -> Option<SyntaxModel> {
             continue;
         }
         let range = token.start() as usize..token.end() as usize;
-        let text = source
-            .get(range.clone())
-            .map(str::to_string)
-            .unwrap_or_default();
+        let text = source.get(range.clone()).map_or_default(str::to_string);
         let callee = collector
             .callees
             .iter()

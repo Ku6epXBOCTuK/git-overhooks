@@ -2,15 +2,16 @@ use clap::Args;
 use tracing::info;
 
 use crate::{
+    common::AppPaths,
     error::AppError,
     hooks_path::{self, HooksPathStatus},
 };
 
 #[derive(Args, Debug)]
-pub struct CheckArgs {}
+pub(super) struct CheckArgs {}
 
-pub fn command_check(_args: &CheckArgs) -> Result<(), AppError> {
-    let installed = hooks_path::installed_dir()?;
+pub(super) fn command_check(_args: &CheckArgs, app: &AppPaths) -> Result<(), AppError> {
+    let installed = hooks_path::installed_dir(app)?;
 
     match hooks_path::status(&installed)? {
         HooksPathStatus::Healthy => {

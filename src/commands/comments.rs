@@ -1,5 +1,6 @@
 use crate::{
     comments,
+    common::AppPaths,
     error::{AppError, FailureCode},
     file_set,
     git_util::repo_root,
@@ -7,7 +8,7 @@ use crate::{
 use clap::Args;
 
 #[derive(Args, Debug)]
-pub struct CommentsArgs {
+pub(super) struct CommentsArgs {
     #[command(flatten)]
     pub(super) files: file_set::FileSetArgs,
 
@@ -16,7 +17,7 @@ pub struct CommentsArgs {
 }
 
 #[derive(Args, Debug)]
-pub struct WriteOptions {
+pub(super) struct WriteOptions {
     #[arg(
         long,
         help = "Rewrite files instead of only reporting: normalize keywords and cut long blocks"
@@ -41,9 +42,9 @@ impl WriteOptions {
     }
 }
 
-pub const LONG_ABOUT: &str = "Enforce comment rules: keyword, length, ascii.";
+pub(super) const LONG_ABOUT: &str = "Enforce comment rules: keyword, length, ascii.";
 
-pub fn help() -> String {
+pub(super) fn help() -> String {
     let extensions = crate::comments::parser::extension_groups()
         .into_iter()
         .map(|(marker, extensions)| format_extension_row(marker, &extensions))
@@ -67,7 +68,7 @@ fn format_extension_row(marker: &str, extensions: &[&str]) -> String {
         if has_extension && line.len() + extension.len() > 92 {
             output.push_str(line.trim_end());
             output.push('\n');
-            line = indent.clone();
+            line.clone_from(&indent);
         }
         line.push_str(extension);
         line.push(' ');
@@ -79,11 +80,11 @@ fn format_extension_row(marker: &str, extensions: &[&str]) -> String {
     output
 }
 
-pub fn command_comments(args: &CommentsArgs) -> Result<(), AppError> {
+pub(super) fn command_comments(args: &CommentsArgs, app: &AppPaths) -> Result<(), AppError> {
     let root = repo_root()?;
-    let selection = file_set::collect(&root, args.files.mode())?;
+    let selection = file_set::collect(&root, args.files.mode(), app)?;
     let mode = args.write.mode();
-    let report = comments::run(&root, &selection, mode)?;
+    let report = comments::run(&root, &selection, mode, app)?;
     comments::print_report(&report, mode);
 
     if report.failed() {

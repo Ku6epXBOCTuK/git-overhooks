@@ -4,60 +4,82 @@ use clap::Args;
 use toml_edit::{Array, DocumentMut, Item, Table, Value};
 
 use crate::{
-    common::{CONFIG_FILE, app_dir},
+    common::{AppPaths, CONFIG_FILE},
     error::AppError,
     git_util::repo_root,
     hooks::{self, Check, WILDCARD},
 };
 
 #[derive(Args, Debug)]
-pub struct IgnoreArgs {
+pub(super) struct IgnoreArgs {
     #[arg(help = format!("Checks to ignore: {} (default: every check)", hooks::expected()))]
-    pub checks: Vec<String>,
+    pub(crate) checks: Vec<String>,
 
     #[arg(long, conflicts_with_all = ["project", "list", "folder"], help = "Repository key or glob, e.g. github.com/acme/* (default: the current repository)")]
-    pub repo: Option<String>,
+    pub(crate) repo: Option<String>,
 
     #[arg(long, conflicts_with_all = ["repo", "project", "list"], help = "Ignore this folder and everything below it, repositories with a remote included")]
-    pub folder: bool,
+    pub(crate) folder: bool,
 
     #[arg(
         long,
         conflicts_with = "list",
         help = "Write to the project goh.toml instead of the global one"
     )]
-    pub project: bool,
+    pub(crate) project: bool,
 
     #[arg(
         long,
         conflicts_with = "checks",
         help = "Print the ignore rules instead of changing them"
     )]
-    pub list: bool,
+    pub(crate) list: bool,
 }
 
 #[derive(Args, Debug)]
-pub struct UnignoreArgs {
+pub(super) struct UnignoreArgs {
     #[arg(help = format!("Checks to bring back: {} (default: every check)", hooks::expected()))]
-    pub checks: Vec<String>,
+    pub(crate) checks: Vec<String>,
 
     #[arg(long, conflicts_with_all = ["project", "folder"], help = "Repository key or glob, e.g. github.com/acme/* (default: the current repository)")]
-    pub repo: Option<String>,
+    pub(crate) repo: Option<String>,
 
     #[arg(long, conflicts_with_all = ["repo", "project"], help = "Bring back this folder and everything below it")]
-    pub folder: bool,
+    pub(crate) folder: bool,
 
     #[arg(long, help = "Change the project goh.toml instead of the global one")]
-    pub project: bool,
+    pub(crate) project: bool,
 }
 
-pub fn command_ignore(args: &IgnoreArgs) -> Result<(), AppError> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConfigScope {
+    Global,
+    Project,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TargetKind {
+    Repository,
+    Folder,
+}
+
+pub(super) fn command_ignore(args: &IgnoreArgs, app: &AppPaths) -> Result<(), AppError> {
     if args.list {
-        return list();
+        return list(app);
     }
 
-    let path = config_path(args.project)?;
-    let key = target(args.repo.as_deref(), args.folder)?;
+    let scope = if args.project {
+        ConfigScope::Project
+    } else {
+        ConfigScope::Global
+    };
+    let path = config_path(scope, app)?;
+    let target_kind = if args.folder {
+        TargetKind::Folder
+    } else {
+        TargetKind::Repository
+    };
+    let key = target(args.repo.as_deref(), target_kind)?;
     let checks = parse_checks(&args.checks)?;
 
     ignore_in(&path, &key, &checks)?;
@@ -72,9 +94,19 @@ pub fn command_ignore(args: &IgnoreArgs) -> Result<(), AppError> {
     Ok(())
 }
 
-pub fn command_unignore(args: &UnignoreArgs) -> Result<(), AppError> {
-    let path = config_path(args.project)?;
-    let key = target(args.repo.as_deref(), args.folder)?;
+pub(super) fn command_unignore(args: &UnignoreArgs, app: &AppPaths) -> Result<(), AppError> {
+    let scope = if args.project {
+        ConfigScope::Project
+    } else {
+        ConfigScope::Global
+    };
+    let path = config_path(scope, app)?;
+    let target_kind = if args.folder {
+        TargetKind::Folder
+    } else {
+        TargetKind::Repository
+    };
+    let key = target(args.repo.as_deref(), target_kind)?;
     let checks = parse_checks(&args.checks)?;
 
     let left = unignore_in(&path, &key, &checks)?;
@@ -95,16 +127,15 @@ pub fn command_unignore(args: &UnignoreArgs) -> Result<(), AppError> {
     Ok(())
 }
 
-fn config_path(project: bool) -> Result<PathBuf, AppError> {
-    if project {
-        Ok(repo_root()?.join(CONFIG_FILE))
-    } else {
-        Ok(app_dir().join(CONFIG_FILE))
+fn config_path(scope: ConfigScope, app: &AppPaths) -> Result<PathBuf, AppError> {
+    match scope {
+        ConfigScope::Project => Ok(repo_root()?.join(CONFIG_FILE)),
+        ConfigScope::Global => Ok(app.dir().join(CONFIG_FILE)),
     }
 }
 
-fn target(repo: Option<&str>, folder: bool) -> Result<String, AppError> {
-    if folder {
+fn target(repo: Option<&str>, kind: TargetKind) -> Result<String, AppError> {
+    if kind == TargetKind::Folder {
         return hooks::folder_key(&std::env::current_dir()?);
     }
 
@@ -352,8 +383,8 @@ fn block(path: &Path, doc: &DocumentMut) {
     }
 }
 
-fn list() -> Result<(), AppError> {
-    let global = app_dir().join(CONFIG_FILE);
+fn list(app: &AppPaths) -> Result<(), AppError> {
+    let global = app.dir().join(CONFIG_FILE);
     block(&global, &read_doc(&global)?);
 
     if let Ok(root) = repo_root() {
@@ -502,7 +533,7 @@ mod tests {
 
     #[test]
     fn folder_target_is_the_current_folder_prefix() {
-        let key = target(None, true).unwrap();
+        let key = target(None, TargetKind::Folder).unwrap();
         assert!(key.ends_with("/*"), "{key}");
         assert!(!key.contains('\\'), "{key}");
     }

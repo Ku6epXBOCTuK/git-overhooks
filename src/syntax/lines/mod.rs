@@ -168,11 +168,7 @@ pub(super) fn scan_signature(
                     ')' => paren -= 1,
                     '[' => bracket += 1,
                     ']' => bracket -= 1,
-                    '{' if paren <= 0 && bracket <= 0 && !arrow => {
-                        ended = true;
-                        break;
-                    }
-                    ';' if paren <= 0 && bracket <= 0 && !arrow => {
+                    '{' | ';' if paren <= 0 && bracket <= 0 && !arrow => {
                         ended = true;
                         break;
                     }

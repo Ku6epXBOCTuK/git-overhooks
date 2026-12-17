@@ -9,7 +9,7 @@ const ASSERT_MACROS: &[&str] = &[
     "debug_assert_ne",
 ];
 
-pub fn check(source: &str, file: &str) -> Vec<Finding> {
+pub(crate) fn check(source: &str, file: &str) -> Vec<Finding> {
     let tokens = tokenize(source);
     let mut findings = Vec::new();
 

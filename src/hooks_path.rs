@@ -8,7 +8,7 @@ use serde::Deserialize;
 use toml_edit::{DocumentMut, Item, Table, value};
 
 use crate::{
-    common::{BIN_DIR, CONFIG_FILE, app_dir},
+    common::{AppPaths, BIN_DIR, CONFIG_FILE},
     error::AppError,
 };
 
@@ -172,12 +172,12 @@ fn same_dir(left: &Path, right: &Path) -> bool {
     matches!(classify(left, right), HooksPathStatus::Healthy)
 }
 
-fn managed_dir() -> PathBuf {
-    app_dir().join(BIN_DIR)
+fn managed_dir(app: &AppPaths) -> PathBuf {
+    app.dir().join(BIN_DIR)
 }
 
-pub(crate) fn installed_dir() -> Result<PathBuf, AppError> {
-    let dir = managed_dir();
+pub(crate) fn installed_dir(app: &AppPaths) -> Result<PathBuf, AppError> {
+    let dir = managed_dir(app);
     if !dir.is_dir() {
         return Err(AppError::HooksPathBinMissing(dir));
     }
@@ -188,8 +188,16 @@ pub(crate) fn status(installed: &Path) -> Result<HooksPathStatus, AppError> {
     GitConfig::default().status(installed)
 }
 
-pub(crate) fn install_global(mode: InstallMode) -> Result<InstallOutcome, AppError> {
-    install_global_at(&managed_dir(), &config_path(), &GitConfig::default(), mode)
+pub(crate) fn install_global(
+    app: &AppPaths,
+    mode: InstallMode,
+) -> Result<InstallOutcome, AppError> {
+    install_global_at(
+        &managed_dir(app),
+        &config_path(app),
+        &GitConfig::default(),
+        mode,
+    )
 }
 
 fn install_global_at(
@@ -219,8 +227,8 @@ fn install_global_at(
     }
 }
 
-pub(crate) fn uninstall_global() -> Result<UninstallOutcome, AppError> {
-    uninstall_global_at(&managed_dir(), &config_path(), &GitConfig::default())
+pub(crate) fn uninstall_global(app: &AppPaths) -> Result<UninstallOutcome, AppError> {
+    uninstall_global_at(&managed_dir(app), &config_path(app), &GitConfig::default())
 }
 
 fn uninstall_global_at(
@@ -253,8 +261,8 @@ fn uninstall_global_at(
     Ok(outcome)
 }
 
-fn config_path() -> PathBuf {
-    app_dir().join(CONFIG_FILE)
+fn config_path(app: &AppPaths) -> PathBuf {
+    app.dir().join(CONFIG_FILE)
 }
 
 fn read_document(path: &Path) -> Result<Option<DocumentMut>, AppError> {

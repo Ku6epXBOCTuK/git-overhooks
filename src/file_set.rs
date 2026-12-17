@@ -2,12 +2,12 @@ use std::path::Path;
 
 use clap::Args;
 
-use crate::{check, error::AppError, git_util, ignore::Ignores, walk};
+use crate::{check, common::AppPaths, error::AppError, git_util, ignore::Ignores, walk};
 
 use git_util::SourceOrigin;
 
 #[derive(Args, Debug)]
-pub struct FileSetArgs {
+pub(crate) struct FileSetArgs {
     #[arg(long, help = "Check every file in the repository except ignored ones")]
     all: bool,
 
@@ -20,14 +20,14 @@ pub struct FileSetArgs {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mode {
+pub(crate) enum Mode {
     Changed,
     Staged,
     All,
 }
 
 impl FileSetArgs {
-    pub fn mode(&self) -> Mode {
+    pub(crate) fn mode(&self) -> Mode {
         if self.all {
             Mode::All
         } else if self.staged {
@@ -38,15 +38,15 @@ impl FileSetArgs {
     }
 }
 
-pub struct Selection {
-    pub files: Vec<String>,
-    pub origin: SourceOrigin,
-    pub skipped: Vec<String>,
-    pub ignores: Ignores,
+pub(crate) struct Selection {
+    pub(crate) files: Vec<String>,
+    pub(crate) origin: SourceOrigin,
+    pub(crate) skipped: Vec<String>,
+    pub(crate) ignores: Ignores,
 }
 
-pub fn collect(root: &Path, mode: Mode) -> Result<Selection, AppError> {
-    let mut ignores = check::goh_ignores(root);
+pub(crate) fn collect(root: &Path, mode: Mode, app: &AppPaths) -> Result<Selection, AppError> {
+    let mut ignores = check::goh_ignores(root, app);
 
     let (files, origin, skipped) = match mode {
         Mode::All => {
@@ -120,7 +120,8 @@ mod tests {
         let root = repo("changed");
         fixture(&root);
 
-        let selection = collect(&root, Mode::Changed).unwrap();
+        let app = crate::common::test_app("file-set");
+        let selection = collect(&root, Mode::Changed, &app).unwrap();
         assert_eq!(selection.origin, SourceOrigin::Worktree);
         for file in ["staged.rs", "modified.rs", "untracked.rs"] {
             assert!(selection.files.iter().any(|path| path == file), "{file}");
@@ -134,7 +135,8 @@ mod tests {
         let root = repo("staged");
         fixture(&root);
 
-        let selection = collect(&root, Mode::Staged).unwrap();
+        let app = crate::common::test_app("file-set");
+        let selection = collect(&root, Mode::Staged, &app).unwrap();
         assert_eq!(selection.origin, SourceOrigin::Index);
         assert_eq!(selection.files, vec!["staged.rs"]);
 
@@ -146,7 +148,8 @@ mod tests {
         let root = repo("all");
         fixture(&root);
 
-        let selection = collect(&root, Mode::All).unwrap();
+        let app = crate::common::test_app("file-set");
+        let selection = collect(&root, Mode::All, &app).unwrap();
         assert_eq!(selection.origin, SourceOrigin::Worktree);
         assert!(selection.files.iter().any(|path| path == "untracked.rs"));
         assert!(!selection.files.iter().any(|path| path == "ignored.rs"));

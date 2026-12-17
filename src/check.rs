@@ -1,20 +1,25 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use crate::{common, error::AppError, git_util, ignore::Ignores, syntax::Language, walk};
+use crate::{
+    common::{self, AppPaths},
+    error::AppError,
+    git_util,
+    ignore::Ignores,
+    syntax::Language,
+    walk,
+};
 
 /// NOTE: every check loads the same ignore sources (gitignore, global and
 /// project .gohignore), so all of them skip the same files.
-pub fn goh_ignores(root: &Path) -> Ignores {
-    let global = common::APP_DIR
-        .get()
-        .map_or_default(|dir| dir.join(common::IGNORE_FILE));
+pub(crate) fn goh_ignores(root: &Path, app: &AppPaths) -> Ignores {
+    let global = app.dir().join(common::IGNORE_FILE);
     Ignores::load(root, &global)
 }
 
 /// NOTE: git reports files of a nested repository as untracked ones, so they
 /// are filtered out by path, the same way the walk skips them.
-pub fn filter_nested(root: &Path, files: &[String]) -> (Vec<String>, Vec<String>) {
+pub(crate) fn filter_nested(root: &Path, files: &[String]) -> (Vec<String>, Vec<String>) {
     let mut filter = walk::NestedFilter::new();
     let mut skipped = BTreeSet::new();
     let mut kept = Vec::new();
@@ -31,7 +36,7 @@ pub fn filter_nested(root: &Path, files: &[String]) -> (Vec<String>, Vec<String>
     (kept, skipped.into_iter().collect())
 }
 
-pub enum Source {
+pub(crate) enum Source {
     Text(String),
     /// NOTE: .ts can be a transport stream and archives can carry code-like
     /// names, so binaries stay silent: NUL or many control bytes mean data,
@@ -54,13 +59,13 @@ fn classify(bytes: Vec<u8>) -> Source {
 
 /// NOTE: read staged content from the git index (not the working tree)
 /// so the check reviews exactly what will be committed.
-pub fn read_index_source(root: &Path, file: &str) -> Result<Source, AppError> {
+pub(crate) fn read_index_source(root: &Path, file: &str) -> Result<Source, AppError> {
     Ok(classify(git_util::read_staged_bytes(root, file)?))
 }
 
 // NOTE: a file can vanish between listing and reading; only NotFound is a
 // normal skip, any other IO error must fail the check.
-pub fn read_worktree_source(root: &Path, file: &str) -> Result<Option<Source>, AppError> {
+pub(crate) fn read_worktree_source(root: &Path, file: &str) -> Result<Option<Source>, AppError> {
     let path = root.join(file);
     match std::fs::read(&path) {
         Ok(bytes) => Ok(Some(classify(bytes))),
@@ -91,23 +96,23 @@ fn looks_binary(bytes: &[u8]) -> bool {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ScanMode {
+pub(crate) enum ScanMode {
     Index,
     Worktree,
     Rewrite,
 }
 
 #[derive(Debug)]
-pub struct ScanOutcome<T> {
-    pub findings: Vec<T>,
-    pub broken_encoding: Vec<String>,
-    pub rewritten_files: usize,
+pub(crate) struct ScanOutcome<T> {
+    pub(crate) findings: Vec<T>,
+    pub(crate) broken_encoding: Vec<String>,
+    pub(crate) rewritten_files: usize,
 }
 
 /// NOTE: the shared per-file loop skips ignored paths and reads the source;
 /// the caller makes findings and rewrites. Broken encoding comes back by path,
 /// so the caller decides how it fails.
-pub fn scan_files<T>(
+pub(crate) fn scan_files<T>(
     root: &Path,
     files: &[String],
     ignores: &Ignores,
@@ -306,9 +311,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("dir.rs")).unwrap();
 
-        let err = match read_worktree_source(&root, "dir.rs") {
-            Ok(_) => panic!("directory must not be read as a file"),
-            Err(err) => err,
+        let Err(err) = read_worktree_source(&root, "dir.rs") else {
+            panic!("directory must not be read as a file");
         };
         let text = err.to_string();
         assert!(matches!(err, AppError::Access { .. }), "{text}");

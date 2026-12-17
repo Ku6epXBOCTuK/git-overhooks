@@ -9,7 +9,7 @@ use crate::syntax::{
 use super::diff::Group;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ChangeKind {
+pub(crate) enum ChangeKind {
     Declaration,
     Import,
     Signature,
@@ -24,7 +24,7 @@ pub enum ChangeKind {
 }
 
 impl ChangeKind {
-    pub fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Declaration => "declaration",
             Self::Import => "import",
@@ -57,12 +57,24 @@ impl ChangeKind {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DiffKind {
+    Insertion,
+    Modification,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MechanicalChanges {
+    Allowed,
+    Forbidden,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Change {
-    pub kind: ChangeKind,
-    pub old_span: Range<usize>,
-    pub replacement: String,
-    pub old_line: usize,
+pub(super) struct Change {
+    pub(crate) kind: ChangeKind,
+    pub(crate) old_span: Range<usize>,
+    pub(crate) replacement: String,
+    pub(crate) old_line: usize,
 }
 
 struct LineRanges {
@@ -78,8 +90,7 @@ impl LineRanges {
             let end = bytes[start..]
                 .iter()
                 .position(|byte| *byte == b'\n')
-                .map(|offset| start + offset)
-                .unwrap_or(bytes.len());
+                .map_or(bytes.len(), |offset| start + offset);
             ranges.push(start..end);
             start = end + 1;
         }
@@ -136,6 +147,127 @@ impl LineRanges {
     }
 }
 
+struct Classifier<'a> {
+    group: &'a Group,
+    diff: &'a SyntaxDiff,
+    old_source: &'a str,
+    new_source: &'a str,
+    old_context: &'a Range<usize>,
+    new_context: &'a Range<usize>,
+    new_lines: &'a LineRanges,
+}
+
+impl Classifier<'_> {
+    fn maximal_candidates(&self) -> Vec<usize> {
+        let new_nodes = self.diff.new_model().nodes();
+        let rejected = rejected_containers(self.diff, self.old_context);
+        let mut candidates: Vec<usize> = new_nodes
+            .iter()
+            .enumerate()
+            .filter(|(index, node)| {
+                node.kind.is_editable()
+                    && intersects(&node.span, self.new_context)
+                    && !has_rejected_ancestor(*index, new_nodes, &rejected)
+                    && accepts(
+                        *index,
+                        self.diff,
+                        self.old_context,
+                        self.old_source,
+                        self.new_source,
+                    )
+            })
+            .map(|(index, _)| index)
+            .collect();
+
+        candidates.sort_by_key(|&index| {
+            (
+                new_nodes[index].span.start,
+                Reverse(new_nodes[index].span.end),
+            )
+        });
+        let mut maximal: Vec<usize> = Vec::new();
+        for index in candidates {
+            let span = &new_nodes[index].span;
+            if maximal.iter().any(|&kept| new_nodes[kept].contains(span)) {
+                continue;
+            }
+            maximal.push(index);
+        }
+        maximal.sort_by_key(|&index| new_nodes[index].span.start);
+        maximal
+    }
+
+    fn node_changes(&self, maximal: &[usize]) -> Vec<Change> {
+        let old_nodes = self.diff.old_model().nodes();
+        let new_nodes = self.diff.new_model().nodes();
+        let mut changes = Vec::new();
+        for &new_index in maximal {
+            let new_node = &new_nodes[new_index];
+            let kind = ChangeKind::from_node(new_node.kind);
+            let diff_kind = if self.group.removed.is_empty() {
+                DiffKind::Insertion
+            } else {
+                DiffKind::Modification
+            };
+            match decide_node(
+                new_index,
+                self.diff,
+                self.old_context,
+                self.new_context,
+                diff_kind,
+            ) {
+                Decision::Replace { old_index } => {
+                    let old_node = &old_nodes[old_index];
+                    let replacement = self.new_source[new_node.span.clone()].to_string();
+                    if self.old_source[old_node.span.clone()] == replacement {
+                        continue;
+                    }
+                    changes.push(Change {
+                        kind,
+                        old_span: old_node.span.clone(),
+                        replacement,
+                        old_line: line_number(self.old_source, old_node.span.start),
+                    });
+                }
+                Decision::InsertDeclaration => {
+                    let Some(replacement) = line_insertion(
+                        self.new_source,
+                        self.new_lines,
+                        &new_node.span,
+                        self.new_context,
+                    ) else {
+                        continue;
+                    };
+                    let point = self.old_context.start;
+                    changes.push(Change {
+                        kind,
+                        old_span: point..point,
+                        replacement,
+                        old_line: line_number(self.old_source, point),
+                    });
+                }
+                Decision::InsertMiddle => {
+                    if let Some((point, replacement)) = middle_insertion(
+                        self.old_source,
+                        self.new_source,
+                        self.old_context,
+                        self.new_context,
+                        &new_node.span,
+                    ) {
+                        changes.push(Change {
+                            kind,
+                            old_span: point..point,
+                            replacement,
+                            old_line: line_number(self.old_source, point),
+                        });
+                    }
+                }
+            }
+        }
+        changes
+    }
+}
+
 pub(super) fn classify_group(
     group: &Group,
     old_source: &str,
@@ -151,104 +283,23 @@ pub(super) fn classify_group(
             return classify_fallback_group(group, old_source, new_source, old.file(), new.file());
         }
     };
-    let old_nodes = diff.old_model().nodes();
-    let new_nodes = diff.new_model().nodes();
     let old_lines = LineRanges::new(old_source);
     let new_lines = LineRanges::new(new_source);
     let old_context = old_lines.context(old_source, group.old_start, group.removed.len());
     let new_context = new_lines.context(new_source, group.new_start, group.added.len());
-
-    let rejected = rejected_containers(diff, &old_context);
-
-    let mut candidates: Vec<usize> = new_nodes
-        .iter()
-        .enumerate()
-        .filter(|(index, node)| {
-            node.kind.is_editable()
-                && intersects(&node.span, &new_context)
-                && !has_rejected_ancestor(*index, new_nodes, &rejected)
-                && accepts(*index, diff, &old_context, old_source, new_source)
-        })
-        .map(|(index, _)| index)
-        .collect();
-
-    candidates.sort_by_key(|&index| {
-        (
-            new_nodes[index].span.start,
-            Reverse(new_nodes[index].span.end),
-        )
-    });
-    let mut maximal: Vec<usize> = Vec::new();
-    for index in candidates {
-        let span = &new_nodes[index].span;
-        if maximal.iter().any(|&kept| new_nodes[kept].contains(span)) {
-            continue;
-        }
-        maximal.push(index);
-    }
-    maximal.sort_by_key(|&index| new_nodes[index].span.start);
-
-    let mut changes = Vec::new();
-    for new_index in maximal {
-        let new_node = &new_nodes[new_index];
-        let kind = ChangeKind::from_node(new_node.kind);
-        match decide_node(
-            new_index,
-            diff,
-            &old_context,
-            &new_context,
-            group.removed.is_empty(),
-        ) {
-            Decision::Replace { old_index } => {
-                let old_node = &old_nodes[old_index];
-                let replacement = new_source[new_node.span.clone()].to_string();
-                if old_source[old_node.span.clone()] == replacement {
-                    continue;
-                }
-                changes.push(Change {
-                    kind,
-                    old_span: old_node.span.clone(),
-                    replacement,
-                    old_line: line_number(old_source, old_node.span.start),
-                });
-            }
-            Decision::InsertDeclaration => {
-                let Some(replacement) =
-                    line_insertion(new_source, &new_lines, &new_node.span, &new_context)
-                else {
-                    continue;
-                };
-                let point = old_context.start;
-                changes.push(Change {
-                    kind,
-                    old_span: point..point,
-                    replacement,
-                    old_line: line_number(old_source, point),
-                });
-            }
-            Decision::InsertMiddle => {
-                if let Some((point, replacement)) = middle_insertion(
-                    old_source,
-                    new_source,
-                    &old_context,
-                    &new_context,
-                    &new_node.span,
-                ) {
-                    changes.push(Change {
-                        kind,
-                        old_span: point..point,
-                        replacement,
-                        old_line: line_number(old_source, point),
-                    });
-                }
-            }
-        }
-    }
+    let classifier = Classifier {
+        group,
+        diff,
+        old_source,
+        new_source,
+        old_context: &old_context,
+        new_context: &new_context,
+        new_lines: &new_lines,
+    };
+    let mut changes = classifier.node_changes(&classifier.maximal_candidates());
 
     changes.extend(rename_changes(diff, old_source, &old_context, &new_context));
-
     add_deletions(&mut changes, old_source, diff, &old_context, &old_lines);
-
     add_blank_removals(&mut changes, group, old_source, &old_lines);
     add_blank_addition(
         &mut changes,
@@ -266,7 +317,6 @@ pub(super) fn classify_group(
         &old_lines,
         &new_lines,
     );
-
     normalize_changes(changes)
 }
 
@@ -323,7 +373,7 @@ fn add_whitespace_changes(
             used_new[new_offset] = true;
             changes.push(Change {
                 kind: ChangeKind::Line,
-                old_span: old_range.clone(),
+                old_span: old_range,
                 replacement: new_text.to_string(),
                 old_line,
             });
@@ -420,11 +470,11 @@ fn decide_node(
     diff: &SyntaxDiff,
     old_context: &Range<usize>,
     new_context: &Range<usize>,
-    old_is_insertion: bool,
+    diff_kind: DiffKind,
 ) -> Decision {
     let new_node = &diff.new_model().nodes()[new_index];
     if matches!(new_node.kind, NodeKind::Declaration | NodeKind::Import)
-        && old_is_insertion
+        && matches!(diff_kind, DiffKind::Insertion)
         && contained(&new_node.span, new_context)
     {
         return Decision::InsertDeclaration;
@@ -600,12 +650,12 @@ fn token_substitutions(
     old_tokens: &[&SourceToken],
     new_tokens: &[&SourceToken],
 ) -> Option<Vec<(usize, usize)>> {
+    const INF: usize = usize::MAX / 4;
     let rows = old_tokens.len();
     let columns = new_tokens.len();
     if rows == 0 || columns == 0 || rows.saturating_mul(columns) > 4_000_000 {
         return Some(Vec::new());
     }
-    const INF: usize = usize::MAX / 4;
     let mut cost = vec![vec![INF; columns + 1]; rows + 1];
     cost[0][0] = 0;
     for row in 0..=rows {
@@ -1019,102 +1069,144 @@ fn classify_fallback_group(
     normalize_changes(changes)
 }
 
-fn decide_heuristics(group: &Group, old: &FileSyntax, new: &FileSyntax) -> Vec<FallbackEdit> {
-    let anchor_index = if group.removed.is_empty() {
-        group.old_start.checked_sub(1)
-    } else if group.old_start > 0 {
-        Some(group.old_start + group.removed.len() - 2)
-    } else {
-        None
-    };
-    let anchor_call = anchor_index
-        .and_then(|index| old.lines.get(index))
-        .is_some_and(|line| line.call_end);
-    let (old_to_new, new_to_old) = align_lines(&group.removed, &group.added);
-    let mut open_call = false;
-    let mut group_call = false;
-    let mut added = Vec::with_capacity(group.added.len());
-    for (index, text) in group.added.iter().enumerate() {
-        let new_index = (group.new_start + index).saturating_sub(1);
-        if text.trim().is_empty() {
-            let single = group.removed.is_empty() && group.added.len() == 1;
-            let adjacent_whole = |offset: Option<usize>| {
-                offset.is_some_and(|other| {
-                    let line = (group.new_start + other).saturating_sub(1);
-                    new.lines.get(line).is_some_and(|line| line.whole)
-                })
-            };
-            let before = index.checked_sub(1);
-            let after = (index + 1 < group.added.len()).then_some(index + 1);
-            added.push(single || adjacent_whole(before) || adjacent_whole(after));
-            continue;
+struct Heuristics<'a> {
+    group: &'a Group,
+    old: &'a FileSyntax,
+    new: &'a FileSyntax,
+    anchor_index: Option<usize>,
+    anchor_call: bool,
+    old_to_new: Vec<Option<usize>>,
+    new_to_old: Vec<Option<usize>>,
+    open_call: bool,
+    group_call: bool,
+}
+
+impl<'a> Heuristics<'a> {
+    fn new(group: &'a Group, old: &'a FileSyntax, new: &'a FileSyntax) -> Self {
+        let anchor_index = if group.removed.is_empty() {
+            group.old_start.checked_sub(1)
+        } else if group.old_start > 0 {
+            Some(group.old_start + group.removed.len() - 2)
+        } else {
+            None
+        };
+        let anchor_call = anchor_index
+            .and_then(|index| old.lines.get(index))
+            .is_some_and(|line| line.call_end);
+        let (old_to_new, new_to_old) = align_lines(&group.removed, &group.added);
+        Self {
+            group,
+            old,
+            new,
+            anchor_index,
+            anchor_call,
+            old_to_new,
+            new_to_old,
+            open_call: false,
+            group_call: false,
         }
-        let Some(new_line) = new.lines.get(new_index) else {
-            added.push(false);
-            continue;
+    }
+
+    fn decide_all(&mut self) -> Vec<bool> {
+        let mut added = Vec::with_capacity(self.group.added.len());
+        for (index, text) in self.group.added.iter().enumerate() {
+            let new_index = (self.group.new_start + index).saturating_sub(1);
+            added.push(self.accept_added(index, text, new_index));
+        }
+        added
+    }
+
+    fn accept_added(&mut self, index: usize, text: &str, new_index: usize) -> bool {
+        if text.trim().is_empty() {
+            return self.empty_accepted(index);
+        }
+        let Some(new_line) = self.new.lines.get(new_index) else {
+            return false;
         };
         if new_line.whole {
-            added.push(true);
-            continue;
+            return true;
         }
         if new_line.signature.is_some() && new_line.has_mechanical() {
-            let accepted = if let Some(old_position) = new_to_old[index]
-                && let Some(old_line) = old.lines.get(
-                    group
-                        .old_start
-                        .saturating_add(old_position)
-                        .saturating_sub(1),
-                ) {
-                if signature_matches(old, old_line, new, new_line) {
-                    pair_accepts(old_line, new_line, true)
-                } else {
-                    pair_accepts(old_line, new_line, false)
-                }
-            } else if let Some(new_signature) = new_line
-                .signature
-                .and_then(|signature| new.signatures.get(signature))
-            {
-                new_signature.decl_line != new_index
-                    && anchor_index
-                        .and_then(|anchor| old.lines.get(anchor))
-                        .is_some_and(|old_line| signature_matches(old, old_line, new, new_line))
-            } else {
-                false
-            };
-            added.push(accepted);
-            continue;
+            return self.signature_accepted(index, new_index, new_line);
         }
-        if let Some(old_position) = new_to_old[index]
-            && let Some(old_line) = old.lines.get(
-                group
+        if let Some(old_position) = self.new_to_old[index]
+            && let Some(old_line) = self.old.lines.get(
+                self.group
                     .old_start
                     .saturating_add(old_position)
                     .saturating_sub(1),
             )
         {
-            let mut accepted = pair_accepts(old_line, new_line, false);
-            if !accepted && group_call && old_line.text.trim() == new_line.text.trim() {
+            let mut accepted = pair_accepts(old_line, new_line, MechanicalChanges::Forbidden);
+            if !accepted && self.group_call && old_line.text.trim() == new_line.text.trim() {
                 accepted = true;
             }
             if accepted {
                 if new_line.call_start || new_line.call_end {
-                    group_call = true;
+                    self.group_call = true;
                 }
-                open_call = new_line.call_end;
+                self.open_call = new_line.call_end;
             }
-            added.push(accepted);
-            continue;
+            return accepted;
         }
         let continuation = new_line.call_start && argument_line(new_line);
-        let in_existing_call = open_call || (group.removed.is_empty() && anchor_call);
+        let in_existing_call =
+            self.open_call || (self.group.removed.is_empty() && self.anchor_call);
         if continuation && in_existing_call {
-            group_call = true;
-            open_call = new_line.call_end;
-            added.push(true);
-            continue;
+            self.group_call = true;
+            self.open_call = new_line.call_end;
+            return true;
         }
-        added.push(false);
+        false
     }
+
+    fn empty_accepted(&self, index: usize) -> bool {
+        let single = self.group.removed.is_empty() && self.group.added.len() == 1;
+        let adjacent_whole = |offset: Option<usize>| {
+            offset.is_some_and(|other| {
+                let line = (self.group.new_start + other).saturating_sub(1);
+                self.new.lines.get(line).is_some_and(|line| line.whole)
+            })
+        };
+        let before = index.checked_sub(1);
+        let after = (index + 1 < self.group.added.len()).then_some(index + 1);
+        single || adjacent_whole(before) || adjacent_whole(after)
+    }
+
+    fn signature_accepted(&self, index: usize, new_index: usize, new_line: &SyntaxLine) -> bool {
+        if let Some(old_position) = self.new_to_old[index]
+            && let Some(old_line) = self.old.lines.get(
+                self.group
+                    .old_start
+                    .saturating_add(old_position)
+                    .saturating_sub(1),
+            )
+        {
+            if signature_matches(self.old, old_line, self.new, new_line) {
+                pair_accepts(old_line, new_line, MechanicalChanges::Allowed)
+            } else {
+                pair_accepts(old_line, new_line, MechanicalChanges::Forbidden)
+            }
+        } else if let Some(new_signature) = new_line
+            .signature
+            .and_then(|signature| self.new.signatures.get(signature))
+        {
+            new_signature.decl_line != new_index
+                && self
+                    .anchor_index
+                    .and_then(|anchor| self.old.lines.get(anchor))
+                    .is_some_and(|old_line| {
+                        signature_matches(self.old, old_line, self.new, new_line)
+                    })
+        } else {
+            false
+        }
+    }
+}
+
+fn decide_heuristics(group: &Group, old: &FileSyntax, new: &FileSyntax) -> Vec<FallbackEdit> {
+    let mut heuristics = Heuristics::new(group, old, new);
+    let added = heuristics.decide_all();
 
     let whole_replacement = !group.added.is_empty()
         && group.removed.len() != group.added.len()
@@ -1127,15 +1219,21 @@ fn decide_heuristics(group: &Group, old: &FileSyntax, new: &FileSyntax) -> Vec<F
             group.added.is_empty()
                 || old.trim().is_empty()
                 || whole_replacement
-                || old_to_new[index].is_some_and(|new_index| added[new_index])
+                || heuristics.old_to_new[index].is_some_and(|new_index| added[new_index])
         })
         .collect();
 
-    FallbackEdit::from_lines(group, &removed, &added, &old_to_new, &new_to_old)
+    FallbackEdit::from_lines(
+        group,
+        &removed,
+        &added,
+        &heuristics.old_to_new,
+        &heuristics.new_to_old,
+    )
 }
 
 fn inside_call(line: &SyntaxLine, index: usize) -> bool {
-    let mut depth = line.paren_depth as isize;
+    let mut depth = line.paren_depth.cast_signed();
     for (at, ch) in line.text.chars().take(index).enumerate() {
         if line.cells.get(at) != Some(&CellKind::Code) {
             continue;
@@ -1200,10 +1298,11 @@ fn argument_line(line: &SyntaxLine) -> bool {
             .all(|(at, ch)| argument_char(line, at, ch))
 }
 
-fn pair_accepts(old: &SyntaxLine, new: &SyntaxLine, mechanical: bool) -> bool {
+fn pair_accepts(old: &SyntaxLine, new: &SyntaxLine, mechanical: MechanicalChanges) -> bool {
     if has_unscoped_identifier_rename(old, new) {
         return false;
     }
+    let mechanical = matches!(mechanical, MechanicalChanges::Allowed);
     char_changes(&old.text, &new.text).is_some_and(|changes| {
         changes.into_iter().all(|change| {
             let removed_ok = change.removed.is_none_or(|(at, ch)| {

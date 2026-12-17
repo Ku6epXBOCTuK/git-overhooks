@@ -4,7 +4,7 @@ use std::{
 };
 
 use crate::{
-    common::{BIN_DIR, GIT_HOOKS, HOOKS_DIR, app_dir, use_dir, warn_user},
+    common::{AppPaths, BIN_DIR, GIT_HOOKS, HOOKS_DIR, use_dir, warn_user},
     error::AppError,
     hooks::Check,
     hooks_path::{self, InstallMode, InstallOutcome},
@@ -16,7 +16,7 @@ use tracing::{info, warn};
 use crate::permissions;
 
 #[derive(Args, Debug)]
-pub struct InstallArgs {
+pub(super) struct InstallArgs {
     /// NOTE: Force overwrite core.hooksPath
     #[arg(short, long)]
     force: bool,
@@ -36,8 +36,8 @@ fn remove_legacy_checks(base: &Path) -> Result<(), AppError> {
     Ok(())
 }
 
-fn write_file(path: &Path, contents: &str, label: &str, force: bool) -> Result<(), AppError> {
-    if path.exists() && !force {
+fn write_file(path: &Path, contents: &str, label: &str, mode: InstallMode) -> Result<(), AppError> {
+    if path.exists() && matches!(mode, InstallMode::KeepExisting) {
         info!("{label} already exists: {}", path.display());
         return Ok(());
     }
@@ -46,18 +46,18 @@ fn write_file(path: &Path, contents: &str, label: &str, force: bool) -> Result<(
     Ok(())
 }
 
-fn write_config(force: bool) -> Result<(), AppError> {
+fn write_config(mode: InstallMode, app: &AppPaths) -> Result<(), AppError> {
     write_file(
-        &app_dir().join(crate::comments::config::CONFIG_FILE),
+        &app.dir().join(crate::comments::config::CONFIG_FILE),
         crate::comments::config::DEFAULT_CONFIG,
         "config",
-        force,
+        mode,
     )?;
     write_file(
-        &app_dir().join(crate::comments::config::IGNORE_FILE),
+        &app.dir().join(crate::comments::config::IGNORE_FILE),
         crate::comments::config::DEFAULT_IGNORE,
         "ignore file",
-        force,
+        mode,
     )
 }
 
@@ -109,10 +109,10 @@ fn warn_if_path_mismatch(self_path: &Path) {
     }
 }
 
-pub fn command_install(args: &InstallArgs) -> Result<(), AppError> {
+pub(super) fn command_install(args: &InstallArgs, app: &AppPaths) -> Result<(), AppError> {
     info!("Installing ...");
 
-    let app_dir = app_dir();
+    let app_dir = app.dir();
     let bin_dir = use_dir(app_dir, BIN_DIR)?;
     let self_path = env::current_exe()?;
 
@@ -123,18 +123,18 @@ pub fn command_install(args: &InstallArgs) -> Result<(), AppError> {
         write_git_hook(&bin_dir, hook)?;
     }
 
-    remove_legacy_checks(app_dir)?;
-    write_config(args.force)?;
-
-    info!("Hooks created ok");
-
     let mode = if args.force {
         InstallMode::Overwrite
     } else {
         InstallMode::KeepExisting
     };
 
-    match hooks_path::install_global(mode)? {
+    remove_legacy_checks(app_dir)?;
+    write_config(mode, app)?;
+
+    info!("Hooks created ok");
+
+    match hooks_path::install_global(app, mode)? {
         InstallOutcome::AlreadyManaged => {
             info!("core.hooksPath already points to {}", bin_dir.display());
         }

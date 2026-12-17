@@ -6,7 +6,7 @@ use std::process::{Command, ExitStatus, Stdio};
 use crate::error::AppError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SourceOrigin {
+pub(crate) enum SourceOrigin {
     Index,
     Worktree,
 }
@@ -149,7 +149,7 @@ pub(crate) fn collect_files(root: &Path, origin: SourceOrigin) -> Result<Vec<Str
     Ok(set.into_iter().collect())
 }
 
-pub fn repo_root() -> Result<PathBuf, AppError> {
+pub(crate) fn repo_root() -> Result<PathBuf, AppError> {
     let args = ["rev-parse", "--show-toplevel"];
     let output = Command::new("git")
         .args(args)
@@ -165,7 +165,7 @@ pub fn repo_root() -> Result<PathBuf, AppError> {
     Ok(PathBuf::from(text))
 }
 
-pub fn absolute_git_dir(root: &Path) -> Result<PathBuf, AppError> {
+pub(crate) fn absolute_git_dir(root: &Path) -> Result<PathBuf, AppError> {
     let args = ["rev-parse", "--absolute-git-dir"];
     git(root, &args)?
         .into_iter()
@@ -175,17 +175,17 @@ pub fn absolute_git_dir(root: &Path) -> Result<PathBuf, AppError> {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RepoPaths {
-    pub root: PathBuf,
-    pub git_dir: PathBuf,
+pub(crate) struct RepoPaths {
+    pub(crate) root: PathBuf,
+    pub(crate) git_dir: PathBuf,
 }
 
 impl RepoPaths {
-    pub fn discover() -> Result<Self, AppError> {
+    pub(crate) fn discover() -> Result<Self, AppError> {
         Self::discover_optional()?.ok_or(AppError::NotAGitRepository)
     }
 
-    pub fn discover_optional() -> Result<Option<Self>, AppError> {
+    pub(crate) fn discover_optional() -> Result<Option<Self>, AppError> {
         let Ok(root) = repo_root() else {
             return Ok(None);
         };
@@ -195,7 +195,7 @@ impl RepoPaths {
     }
 }
 
-pub fn read_staged_bytes(root: &Path, file: &str) -> Result<Vec<u8>, AppError> {
+pub(crate) fn read_staged_bytes(root: &Path, file: &str) -> Result<Vec<u8>, AppError> {
     git_bytes(root, &["show", &format!(":{file}")])
 }
 

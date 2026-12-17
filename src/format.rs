@@ -89,7 +89,7 @@ fn run_formatter(root: &Path, formatter: &Formatter, before: &[u8]) -> Result<()
         .map_err(|err| AppError::Unknown(format!("failed to run {}: {err}", formatter.name)))?;
 
     if !status.success() {
-        return Err(AppError::HookFailed(FailureCode::from_status(&status)));
+        return Err(AppError::HookFailed(FailureCode::from_status(status)));
     }
 
     if git_util::git_bytes(root, &["diff"])? != before {
@@ -101,7 +101,7 @@ fn run_formatter(root: &Path, formatter: &Formatter, before: &[u8]) -> Result<()
     Ok(())
 }
 
-pub fn hook(root: &Path) -> Result<(), AppError> {
+pub(crate) fn hook(root: &Path, _app: &crate::common::AppPaths) -> Result<(), AppError> {
     let before = git_util::git_bytes(root, &["diff"])?;
 
     let mut formatters = Vec::new();
