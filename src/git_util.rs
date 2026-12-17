@@ -5,6 +5,12 @@ use std::process::{Command, ExitStatus, Stdio};
 
 use crate::error::AppError;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceOrigin {
+    Index,
+    Worktree,
+}
+
 fn command(root: &Path, args: &[&str]) -> Command {
     let mut command = Command::new("git");
     command.args(args).current_dir(root);
@@ -114,7 +120,7 @@ pub(crate) fn git_status(root: &Path, args: &[&str]) -> Result<ExitStatus, AppEr
         .map_err(|err| git_error(&git_command(args), err.to_string()))
 }
 
-pub(crate) fn collect_files(root: &Path, staged: bool) -> Result<Vec<String>, AppError> {
+pub(crate) fn collect_files(root: &Path, origin: SourceOrigin) -> Result<Vec<String>, AppError> {
     let mut set = BTreeSet::new();
 
     for file in git_z(
@@ -130,7 +136,7 @@ pub(crate) fn collect_files(root: &Path, staged: bool) -> Result<Vec<String>, Ap
         set.insert(file);
     }
 
-    if staged {
+    if origin == SourceOrigin::Index {
         return Ok(set.into_iter().collect());
     }
     for file in git_z(root, &["ls-files", "-z", "--modified"])? {
@@ -189,19 +195,8 @@ impl RepoPaths {
     }
 }
 
-pub fn read_staged_bytes(root: &Path, file: &str) -> Result<Option<Vec<u8>>, AppError> {
-    let args = ["show", &format!(":{file}")];
-    let output = Command::new("git")
-        .args(args)
-        .current_dir(root)
-        .output()
-        .map_err(|err| git_error(&git_command(&args), err.to_string()))?;
-
-    if !output.status.success() {
-        return Ok(None);
-    }
-
-    Ok(Some(output.stdout))
+pub fn read_staged_bytes(root: &Path, file: &str) -> Result<Vec<u8>, AppError> {
+    git_bytes(root, &["show", &format!(":{file}")])
 }
 
 #[cfg(test)]
@@ -223,6 +218,22 @@ mod tests {
         let text = err.to_string();
         assert!(text.contains("git diff --no-such-option"), "{text}");
         assert!(text.contains("invalid option"), "{text}");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn staged_read_failure_reports_command_and_stderr() {
+        let root = std::env::temp_dir().join(format!("goh-git-staged-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        git(&root, &["init", "-q"]).unwrap();
+
+        let err = read_staged_bytes(&root, "missing.rs").unwrap_err();
+        let text = err.to_string();
+        assert!(text.contains("git show :missing.rs"), "{text}");
+        assert!(text.contains("exit code"), "{text}");
+        assert!(text.contains("does not exist"), "{text}");
 
         let _ = std::fs::remove_dir_all(&root);
     }

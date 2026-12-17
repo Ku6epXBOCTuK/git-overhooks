@@ -110,10 +110,10 @@ pub fn plan(root: &Path) -> Result<StagePlan, AppError> {
 
     let mut sources: BTreeMap<String, SourceAnalysis> = BTreeMap::new();
     for file in &hunk_paths {
-        let worktree = std::fs::read_to_string(root.join(file))?;
-        let indexed = read_staged_bytes(root, file)?
-            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-            .unwrap_or_default();
+        let path = root.join(file);
+        let worktree =
+            std::fs::read_to_string(&path).map_err(|source| AppError::Access { path, source })?;
+        let indexed = String::from_utf8_lossy(&read_staged_bytes(root, file)?).into_owned();
         let family = match FilePolicy::from_path(file) {
             FilePolicy::Source(family) => family,
             FilePolicy::WholeFile | FilePolicy::Review => continue,

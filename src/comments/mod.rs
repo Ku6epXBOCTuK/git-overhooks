@@ -163,7 +163,7 @@ fn run_with(
         root,
         &selection.files,
         &selection.ignores,
-        selection.staged,
+        selection.origin,
         write,
         |file, language, source| {
             let syntax = parser::syntax_for(language);
@@ -303,10 +303,14 @@ mod tests {
         parser::syntax_for(crate::syntax::Language::Rust)
     }
 
-    fn selection(root: &Path, file: &str, staged: bool) -> file_set::Selection {
+    fn selection(
+        root: &Path,
+        file: &str,
+        origin: crate::git_util::SourceOrigin,
+    ) -> file_set::Selection {
         file_set::Selection {
             files: vec![file.to_string()],
-            staged,
+            origin,
             skipped: Vec::new(),
             ignores: check::goh_ignores(root),
         }
@@ -337,8 +341,13 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("broken.rs"), b"// \xe2\xe2\xe2\n").unwrap();
 
-        let report =
-            comments::run(&root, &selection(&root, "broken.rs", false), false, false).unwrap();
+        let report = comments::run(
+            &root,
+            &selection(&root, "broken.rs", crate::git_util::SourceOrigin::Worktree),
+            false,
+            false,
+        )
+        .unwrap();
         assert_eq!(report.broken_encoding, vec!["broken.rs".to_string()]);
         assert!(report.failed());
 
@@ -550,26 +559,22 @@ mod tests {
         std::fs::write(&file, "// NOTE: keep\nfn main() {}\n").unwrap();
 
         // NOTE: Worktree now has a NOTE (unstaged), index has a comment without a keyword (staged).
-        let staged = crate::git_util::read_staged_bytes(&root, "foo.rs")
-            .expect("read staged content")
-            .map(String::from_utf8)
-            .transpose()
-            .expect("staged content is valid UTF-8");
-        assert!(
-            staged
-                .as_deref()
-                .is_some_and(|s| s.contains("// just a comment"))
-        );
-        assert!(
-            !staged
-                .as_deref()
-                .is_some_and(|s| s.contains("// NOTE: keep"))
-        );
+        let staged =
+            crate::git_util::read_staged_bytes(&root, "foo.rs").expect("read staged content");
+        let staged = String::from_utf8(staged).expect("staged content is valid UTF-8");
+        assert!(staged.contains("// just a comment"));
+        assert!(!staged.contains("// NOTE: keep"));
 
         // NOTE: run() with staged=true must report the staged comment, not the worktree
         // NOTE. The NOTE comment is not even listed, and the staged "just a
         // comment" would be reported as removed.
-        let report = comments::run(&root, &selection(&root, "foo.rs", true), false, false).unwrap();
+        let report = comments::run(
+            &root,
+            &selection(&root, "foo.rs", crate::git_util::SourceOrigin::Index),
+            false,
+            false,
+        )
+        .unwrap();
         assert_eq!(report.findings.len(), 1);
         assert_eq!(report.findings[0].action, Action::NoKeyword);
         assert!(report.findings[0].keyword.is_none());
@@ -759,7 +764,13 @@ mod tests {
         let file = root.join("a.rs");
         std::fs::write(&file, "// NOTE: one\n// two\n// three\n// four\n").unwrap();
 
-        let report = comments::run(&root, &selection(&root, "a.rs", false), true, false).unwrap();
+        let report = comments::run(
+            &root,
+            &selection(&root, "a.rs", crate::git_util::SourceOrigin::Worktree),
+            true,
+            false,
+        )
+        .unwrap();
         assert_eq!(report.changed_files, 1);
         assert_eq!(report.findings.len(), 1);
         let written = std::fs::read_to_string(&file).unwrap();

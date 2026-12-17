@@ -4,6 +4,8 @@ use clap::Args;
 
 use crate::{check, error::AppError, git_util, ignore::Ignores, walk};
 
+use git_util::SourceOrigin;
+
 #[derive(Args, Debug)]
 pub struct FileSetArgs {
     #[arg(long, help = "Check every file in the repository except ignored ones")]
@@ -38,7 +40,7 @@ impl FileSetArgs {
 
 pub struct Selection {
     pub files: Vec<String>,
-    pub staged: bool,
+    pub origin: SourceOrigin,
     pub skipped: Vec<String>,
     pub ignores: Ignores,
 }
@@ -46,22 +48,30 @@ pub struct Selection {
 pub fn collect(root: &Path, mode: Mode) -> Result<Selection, AppError> {
     let mut ignores = check::goh_ignores(root);
 
-    let (files, staged, skipped) = match mode {
+    let (files, origin, skipped) = match mode {
         Mode::All => {
             let walked = walk::collect(root, &mut ignores);
-            (walked.files, false, walked.skipped_repositories)
+            (
+                walked.files,
+                SourceOrigin::Worktree,
+                walked.skipped_repositories,
+            )
         }
         Mode::Changed | Mode::Staged => {
-            let staged = mode == Mode::Staged;
-            let files = git_util::collect_files(root, staged)?;
+            let origin = if mode == Mode::Staged {
+                SourceOrigin::Index
+            } else {
+                SourceOrigin::Worktree
+            };
+            let files = git_util::collect_files(root, origin)?;
             let (kept, skipped) = check::filter_nested(root, &files);
-            (kept, staged, skipped)
+            (kept, origin, skipped)
         }
     };
 
     Ok(Selection {
         files,
-        staged,
+        origin,
         skipped,
         ignores,
     })
@@ -111,7 +121,7 @@ mod tests {
         fixture(&root);
 
         let selection = collect(&root, Mode::Changed).unwrap();
-        assert!(!selection.staged);
+        assert_eq!(selection.origin, SourceOrigin::Worktree);
         for file in ["staged.rs", "modified.rs", "untracked.rs"] {
             assert!(selection.files.iter().any(|path| path == file), "{file}");
         }
@@ -125,7 +135,7 @@ mod tests {
         fixture(&root);
 
         let selection = collect(&root, Mode::Staged).unwrap();
-        assert!(selection.staged);
+        assert_eq!(selection.origin, SourceOrigin::Index);
         assert_eq!(selection.files, vec!["staged.rs"]);
 
         let _ = std::fs::remove_dir_all(&root);
@@ -137,7 +147,7 @@ mod tests {
         fixture(&root);
 
         let selection = collect(&root, Mode::All).unwrap();
-        assert!(!selection.staged);
+        assert_eq!(selection.origin, SourceOrigin::Worktree);
         assert!(selection.files.iter().any(|path| path == "untracked.rs"));
         assert!(!selection.files.iter().any(|path| path == "ignored.rs"));
 

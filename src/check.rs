@@ -38,32 +38,34 @@ pub enum Source {
     /// while printable bytes in a wrong codepage mean a broken source.
     Binary,
     BrokenEncoding,
-    Unreadable,
 }
 
-pub fn read_source(root: &Path, file: &str, staged: bool) -> Result<Source, AppError> {
-    let bytes = if staged {
-        // NOTE: read staged content from the git index (not the working
-        // tree) so the check reviews exactly what will be committed.
-        match git_util::read_staged_bytes(root, file)? {
-            Some(bytes) => bytes,
-            None => return Ok(Source::Unreadable),
-        }
-    } else {
-        match std::fs::read(root.join(file)) {
-            Ok(bytes) => bytes,
-            Err(_) => return Ok(Source::Unreadable),
-        }
-    };
-
+fn classify(bytes: Vec<u8>) -> Source {
     // NOTE: the sniff runs before the UTF-8 check: NUL bytes are valid UTF-8,
     // so a NUL-padded binary would otherwise pass as text.
     if looks_binary(&bytes) {
-        return Ok(Source::Binary);
+        return Source::Binary;
     }
-    match std::str::from_utf8(&bytes) {
-        Ok(text) => Ok(Source::Text(text.to_string())),
-        Err(_) => Ok(Source::BrokenEncoding),
+    match String::from_utf8(bytes) {
+        Ok(text) => Source::Text(text),
+        Err(_) => Source::BrokenEncoding,
+    }
+}
+
+/// NOTE: read staged content from the git index (not the working tree)
+/// so the check reviews exactly what will be committed.
+pub fn read_index_source(root: &Path, file: &str) -> Result<Source, AppError> {
+    Ok(classify(git_util::read_staged_bytes(root, file)?))
+}
+
+// NOTE: a file can vanish between listing and reading; only NotFound is a
+// normal skip, any other IO error must fail the check.
+pub fn read_worktree_source(root: &Path, file: &str) -> Result<Option<Source>, AppError> {
+    let path = root.join(file);
+    match std::fs::read(&path) {
+        Ok(bytes) => Ok(Some(classify(bytes))),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(AppError::Access { path, source }),
     }
 }
 
@@ -95,7 +97,7 @@ pub fn scan_files<T>(
     root: &Path,
     files: &[String],
     ignores: &Ignores,
-    staged: bool,
+    origin: git_util::SourceOrigin,
     write: bool,
     mut check: impl FnMut(&str, Language, &str) -> (Option<String>, Vec<T>),
 ) -> Result<(Vec<T>, Vec<String>, usize), AppError> {
@@ -111,7 +113,13 @@ pub fn scan_files<T>(
         let Some(language) = Language::from_path(&path) else {
             continue;
         };
-        let source = read_source(root, file, staged)?;
+        let source = match origin {
+            git_util::SourceOrigin::Index => read_index_source(root, file)?,
+            git_util::SourceOrigin::Worktree => match read_worktree_source(root, file)? {
+                Some(source) => source,
+                None => continue,
+            },
+        };
 
         let source = match source {
             Source::Text(source) => source,
@@ -119,7 +127,7 @@ pub fn scan_files<T>(
                 broken_encoding.push(file.clone());
                 continue;
             }
-            Source::Binary | Source::Unreadable => continue,
+            Source::Binary => continue,
         };
 
         let (output, mut found) = check(file, language, &source);
@@ -189,7 +197,7 @@ mod tests {
             &root,
             &files,
             &empty_ignores(&root),
-            false,
+            git_util::SourceOrigin::Worktree,
             false,
             |file, _, _| (None, vec![file.to_string()]),
         )
@@ -202,7 +210,7 @@ mod tests {
     }
 
     #[test]
-    fn unreadable_file_is_silent() {
+    fn missing_worktree_file_is_silent() {
         let root = std::env::temp_dir().join(format!("goh-check-missing-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
@@ -212,12 +220,57 @@ mod tests {
             &root,
             &files,
             &empty_ignores(&root),
-            false,
+            git_util::SourceOrigin::Worktree,
             false,
             |_, _, _| (None, Vec::new()),
         )
         .unwrap();
         assert_eq!(findings, Vec::<String>::new());
         assert_eq!(broken, Vec::<String>::new());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn worktree_read_error_is_not_silent() {
+        let root = std::env::temp_dir().join(format!("goh-check-access-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("dir.rs")).unwrap();
+
+        let err = match read_worktree_source(&root, "dir.rs") {
+            Ok(_) => panic!("directory must not be read as a file"),
+            Err(err) => err,
+        };
+        let text = err.to_string();
+        assert!(matches!(err, AppError::Access { .. }), "{text}");
+        assert!(text.contains("dir.rs"), "{text}");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn staged_read_error_is_not_silent() {
+        let root = std::env::temp_dir().join(format!("goh-check-staged-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        git_util::git(&root, &["init", "-q"]).unwrap();
+        std::fs::write(root.join("a.rs"), "// NOTE: keep\n").unwrap();
+        git_util::git(&root, &["add", "a.rs"]).unwrap();
+        std::fs::write(root.join(".git").join("index"), b"corrupt").unwrap();
+
+        let files = vec!["a.rs".to_string()];
+        let err = scan_files::<String>(
+            &root,
+            &files,
+            &empty_ignores(&root),
+            git_util::SourceOrigin::Index,
+            false,
+            |_, _, _| (None, Vec::new()),
+        )
+        .unwrap_err();
+        let text = err.to_string();
+        assert!(text.contains("git show :a.rs"), "{text}");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

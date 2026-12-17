@@ -33,7 +33,7 @@ mod tests {
     fn selection(root: &Path, files: &[&str]) -> file_set::Selection {
         file_set::Selection {
             files: files.iter().map(ToString::to_string).collect(),
-            staged: false,
+            origin: crate::git_util::SourceOrigin::Worktree,
             skipped: Vec::new(),
             ignores: crate::check::goh_ignores(root),
         }

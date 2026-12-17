@@ -3,7 +3,7 @@ use std::path::Path;
 
 use crate::{
     error::AppError,
-    git_util::{git, git_bytes, git_error, git_stdin},
+    git_util::{git, git_error, git_stdin, read_staged_bytes},
 };
 
 use super::classify::Decision;
@@ -110,7 +110,7 @@ pub(super) fn stage_accepted(
                 format!("index entry for {file} changed since plan"),
             ));
         }
-        let old = git_bytes(root, &["show", &format!(":{file}")])?;
+        let old = read_staged_bytes(root, file)?;
         let content = build_content(&old, &edit);
         let hash = git_stdin(root, &["hash-object", "-w", "--stdin"], &content)?;
         let hash = String::from_utf8_lossy(&hash).trim().to_string();
