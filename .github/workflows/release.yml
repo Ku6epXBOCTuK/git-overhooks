@@ -62,7 +62,7 @@ jobs:
         run: Compress-Archive -Path "target/${{ matrix.target }}/release/goh.exe" -DestinationPath "goh-${{ matrix.target }}.zip"
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: goh-${{ matrix.target }}
           path: goh-${{ matrix.target }}.*
@@ -105,7 +105,7 @@ jobs:
         run: cog changelog --at "v$VERSION" > release-notes.md
 
       - name: Download artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           pattern: goh-*
           merge-multiple: true
