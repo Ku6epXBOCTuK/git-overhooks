@@ -5,7 +5,6 @@ export function sessionUsername(auth: AuthState): string | null {
 	return auth.session.username;
 }
 
-
 export async function fetchAuthState(): Promise<AuthState> {
 	return unwrap<AuthState>(await client.GET(apiPath("auth/state")));
 }

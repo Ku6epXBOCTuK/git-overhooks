@@ -8,8 +8,8 @@ use crate::{
 };
 
 use super::{
-    classify::{Decision, decide},
-    diff::{Group, groups},
+    classify::{Change, ChangeKind, classify_group},
+    diff::groups,
     index::{IndexEntry, index_entry, stage_accepted},
     policy::FilePolicy,
 };
@@ -17,17 +17,16 @@ use super::{
 const MAX_PATHSPEC_BYTES: usize = 16_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HunkAction {
-    Staged { removes: bool, adds: bool },
+pub enum ChangeAction {
+    Staged { kind: ChangeKind },
     Skipped,
 }
 
 #[derive(Debug, Clone)]
-pub struct HunkOutcome {
+pub struct ChangeOutcome {
     pub file: String,
-    pub old_start: usize,
-    pub new_start: usize,
-    pub action: HunkAction,
+    pub line: usize,
+    pub action: ChangeAction,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,9 +42,9 @@ pub struct StagePlan {
     deleted: usize,
     whole_files: BTreeSet<String>,
     whole_count: usize,
-    accepted: Vec<(Group, Decision)>,
+    accepted: BTreeMap<String, Vec<Change>>,
     baseline: BTreeMap<String, IndexEntry>,
-    outcomes: Vec<HunkOutcome>,
+    outcomes: Vec<ChangeOutcome>,
     skipped: usize,
 }
 
@@ -54,12 +53,12 @@ impl StagePlan {
         StageSummary {
             deleted: self.deleted,
             whole_files: self.whole_count,
-            accepted: self.accepted.len(),
+            accepted: self.accepted.values().map(Vec::len).sum(),
             skipped: self.skipped,
         }
     }
 
-    pub fn outcomes(&self) -> &[HunkOutcome] {
+    pub fn outcomes(&self) -> &[ChangeOutcome] {
         &self.outcomes
     }
 
@@ -108,7 +107,7 @@ pub fn plan(root: &Path) -> Result<StagePlan, AppError> {
         }
     }
 
-    let mut sources: BTreeMap<String, SourceAnalysis> = BTreeMap::new();
+    let mut sources: BTreeMap<String, (String, String, SourceAnalysis)> = BTreeMap::new();
     for file in &hunk_paths {
         let path = root.join(file);
         let worktree =
@@ -118,50 +117,49 @@ pub fn plan(root: &Path) -> Result<StagePlan, AppError> {
             FilePolicy::Source(family) => family,
             FilePolicy::WholeFile | FilePolicy::Review => continue,
         };
-        sources.insert(
-            file.clone(),
-            SourceAnalysis::parse(&indexed, &worktree, file, family),
-        );
+        let analysis = SourceAnalysis::parse(&indexed, &worktree, file, family);
+        sources.insert(file.clone(), (indexed, worktree, analysis));
     }
 
-    let mut accepted = Vec::new();
+    let mut accepted: BTreeMap<String, Vec<Change>> = BTreeMap::new();
     let mut outcomes = Vec::new();
     let mut skipped = 0usize;
     if !hunk_paths.is_empty() {
         let diff = hunk_diff(root, &hunk_paths)?;
         for group in groups(&diff)? {
-            let Some(source) = sources.get(&group.file) else {
+            let Some((old_source, new_source, analysis)) = sources.get(&group.file) else {
                 return Err(git_error(
                     "git diff",
                     format!("no source for {}", group.file),
                 ));
             };
-            let decision = decide(&group, source);
-            let action = if decision.any() {
-                let action = HunkAction::Staged {
-                    removes: decision.removes(),
-                    adds: decision.adds(),
-                };
-                accepted.push((group.clone(), decision));
-                action
-            } else {
+            let changes = classify_group(&group, old_source, new_source, analysis);
+            if changes.is_empty() {
                 skipped += 1;
-                HunkAction::Skipped
-            };
-            outcomes.push(HunkOutcome {
-                file: group.file.clone(),
-                old_start: group.old_start,
-                new_start: group.new_start,
-                action,
-            });
+                outcomes.push(ChangeOutcome {
+                    file: group.file.clone(),
+                    line: group.new_start.max(1),
+                    action: ChangeAction::Skipped,
+                });
+                continue;
+            }
+            for change in &changes {
+                outcomes.push(ChangeOutcome {
+                    file: group.file.clone(),
+                    line: change.old_line,
+                    action: ChangeAction::Staged { kind: change.kind },
+                });
+            }
+            accepted
+                .entry(group.file.clone())
+                .or_default()
+                .extend(changes);
         }
     }
 
     let mut baseline = BTreeMap::new();
-    for (group, _) in &accepted {
-        if !baseline.contains_key(&group.file) {
-            baseline.insert(group.file.clone(), index_entry(root, &group.file)?);
-        }
+    for file in accepted.keys() {
+        baseline.insert(file.clone(), index_entry(root, file)?);
     }
 
     Ok(StagePlan {

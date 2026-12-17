@@ -21,5 +21,4 @@
 		font-weight: 600;
 		overflow-wrap: anywhere;
 	}
-
 </style>

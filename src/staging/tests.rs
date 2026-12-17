@@ -4,13 +4,13 @@ use std::process::Command;
 
 use crate::{
     staging::{
-        classify::{Decision, char_changes, decide, pair_accepts},
+        classify::{Change, ChangeKind, classify_group},
         diff::{Group, groups},
-        index::{FileEdit, build_content, stage_accepted},
+        index::{TextEdit, build_content, stage_accepted},
         plan::{StagePlan, plan},
         policy::FilePolicy,
     },
-    syntax::{Language, SourceAnalysis, SyntaxFamily, rust_lines},
+    syntax::{Language, SourceAnalysis, SyntaxFamily},
 };
 
 #[test]
@@ -49,10 +49,15 @@ fn replacement(old: &str, new: &str) -> String {
     )
 }
 
-fn stage_text(source: &str, decision: &Decision) -> String {
-    let mut edit = FileEdit::default();
-    decision.apply_to(&mut edit);
-    String::from_utf8(build_content(source.as_bytes(), &edit)).unwrap()
+fn stage_changes(old_source: &str, changes: &[Change]) -> String {
+    let edits: Vec<TextEdit> = changes
+        .iter()
+        .map(|change| TextEdit {
+            old_span: change.old_span.clone(),
+            replacement: change.replacement.clone(),
+        })
+        .collect();
+    String::from_utf8(build_content(old_source.as_bytes(), &edits)).unwrap()
 }
 
 fn verdict_text(old: &str, new: &str) -> String {
@@ -60,8 +65,8 @@ fn verdict_text(old: &str, new: &str) -> String {
     let new_source = format!("{new}\n");
     let pair = SourceAnalysis::parse(&old_source, &new_source, "a.rs", SyntaxFamily::Rust);
     let parsed_group = group(&replacement(old, new));
-    let decision = decide(&parsed_group, &pair);
-    stage_text(&old_source, &decision)
+    let changes = classify_group(&parsed_group, &old_source, &new_source, &pair);
+    stage_changes(&old_source, &changes)
 }
 
 fn build_plan(root: &Path) -> StagePlan {
@@ -130,8 +135,8 @@ fn pure_deletion_is_staged() {
     let old = "if a > b {\n";
     let pair = SourceAnalysis::parse(old, "", "a.rs", SyntaxFamily::Rust);
     let parsed_group = group(diff);
-    let decision = decide(&parsed_group, &pair);
-    assert_eq!(stage_text(old, &decision), "");
+    let changes = classify_group(&parsed_group, old, "", &pair);
+    assert_eq!(stage_changes(old, &changes), "");
 }
 
 #[test]
@@ -155,27 +160,29 @@ fn blank_addition_is_staged() {
     let diff = "diff --git a/a.rs b/a.rs\nindex 1111111..2222222 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -1,0 +2 @@\n+\n";
     let pair = SourceAnalysis::parse(old, new, "a.rs", SyntaxFamily::Rust);
     let parsed_group = group(diff);
-    let decision = decide(&parsed_group, &pair);
-    assert_eq!(stage_text(old, &decision), new);
+    let changes = classify_group(&parsed_group, old, new, &pair);
+    assert_eq!(stage_changes(old, &changes), new);
 }
 
 #[test]
 fn blank_replacement_in_mixed_group_is_staged() {
     let diff = "diff --git a/a.rs b/a.rs\nindex 1111111..2222222 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -1,2 +1,2 @@\n-\n-if a > b {\n+if a < b {\n";
     let old = "\nif a > b {\n";
-    let pair = SourceAnalysis::parse(old, "if a < b {\n", "a.rs", SyntaxFamily::Rust);
+    let new = "if a < b {\n";
+    let pair = SourceAnalysis::parse(old, new, "a.rs", SyntaxFamily::Rust);
     let parsed_group = group(diff);
-    let decision = decide(&parsed_group, &pair);
-    assert_eq!(stage_text(old, &decision), "if a > b {\n");
+    let changes = classify_group(&parsed_group, old, new, &pair);
+    assert_eq!(stage_changes(old, &changes), "if a > b {\n");
 }
 
 #[test]
 fn pure_addition_is_skipped() {
     let diff = "diff --git a/a.rs b/a.rs\nindex 1111111..2222222 100644\n--- a/a.rs\n+++ b/a.rs\n@@ -0,0 +1 @@\n+let x = 1;\n";
-    let pair = SourceAnalysis::parse("", "let x = 1;\n", "a.rs", SyntaxFamily::Rust);
+    let new = "let x = 1;\n";
+    let pair = SourceAnalysis::parse("", new, "a.rs", SyntaxFamily::Rust);
     let parsed_group = group(diff);
-    let decision = decide(&parsed_group, &pair);
-    assert_eq!(stage_text("", &decision), "");
+    let changes = classify_group(&parsed_group, "", new, &pair);
+    assert_eq!(stage_changes("", &changes), "");
 }
 
 #[test]
@@ -184,8 +191,8 @@ fn import_addition_is_staged() {
     let source = "use crate::{\n    new::{ b ( c ) },\n    keep,\n};\n";
     let pair = SourceAnalysis::parse("", source, "a.rs", SyntaxFamily::Rust);
     let parsed_group = group(diff);
-    let decision = decide(&parsed_group, &pair);
-    assert_eq!(stage_text("", &decision), "    new::{ b ( c ) },\n");
+    let changes = classify_group(&parsed_group, "", source, &pair);
+    assert_eq!(stage_changes("", &changes), "    new::{ b ( c ) },\n");
 }
 
 #[test]
@@ -621,8 +628,8 @@ fn collapsed_call_argument_is_staged() {
         "fn build() {\n    let mut query = QueryBuilder::<Sqlite>::new(activity_columns());\n}\n";
     let pair = SourceAnalysis::parse(old, new, "a.rs", SyntaxFamily::Rust);
     let parsed_group = group(diff);
-    let decision = decide(&parsed_group, &pair);
-    assert_eq!(stage_text(old, &decision), new);
+    let changes = classify_group(&parsed_group, old, new, &pair);
+    assert_eq!(stage_changes(old, &changes), new);
 }
 
 #[test]
@@ -743,26 +750,16 @@ fn new_arrow_function_is_not_staged() {
 }
 
 #[test]
-fn char_changes_refuses_huge_lines() {
-    let left = "a".repeat(3000);
-    let right = "b".repeat(3000);
-    assert!(char_changes(&left, &right).is_none());
-    let old = rust_lines::parse(&left);
-    let new = rust_lines::parse(&right);
-    assert!(!pair_accepts(&old.lines[0], &new.lines[0], true));
-}
-
-#[test]
 fn build_content_keeps_raw_bytes_and_crlf() {
-    let edit = FileEdit::default();
-    assert_eq!(build_content(b"", &edit), Vec::<u8>::new());
-    assert_eq!(build_content(b"no-newline", &edit), b"no-newline");
+    assert_eq!(build_content(b"", &[]), Vec::<u8>::new());
+    assert_eq!(build_content(b"no-newline", &[]), b"no-newline");
     let raw = b"caf\xe9\r\nnext\n";
-    assert_eq!(build_content(raw, &edit), raw);
+    assert_eq!(build_content(raw, &[]), raw);
 
-    let mut replace = FileEdit::default();
-    replace.remove.insert(1);
-    replace.replace.insert(1, "new\r".to_string());
+    let replace = vec![TextEdit {
+        old_span: 0..4,
+        replacement: "new\r".to_string(),
+    }];
     assert_eq!(
         build_content(b"old\r\nkeep\r\n", &replace),
         b"new\r\nkeep\r\n"
@@ -881,16 +878,17 @@ fn apply_rejects_index_changed_after_plan() {
 #[test]
 fn apply_reports_missing_index_entry() {
     let root = repo("missing-entry");
-    let group = Group {
-        file: "missing.rs".to_string(),
-        old_start: 1,
-        new_start: 1,
-        removed: vec!["old".to_string()],
-        added: Vec::new(),
-    };
-    let decision = Decision::from_lines(&group, &[true], &[], &[None], &[]);
-    assert!(decision.any());
-    let error = stage_accepted(&root, &[(group, decision)], &BTreeMap::new()).unwrap_err();
+    let mut accepted = BTreeMap::new();
+    accepted.insert(
+        "missing.rs".to_string(),
+        vec![Change {
+            kind: ChangeKind::Declaration,
+            old_span: 0..0,
+            replacement: String::new(),
+            old_line: 1,
+        }],
+    );
+    let error = stage_accepted(&root, &accepted, &BTreeMap::new()).unwrap_err();
     assert!(
         error.to_string().contains("git ls-files --stage"),
         "{error}"
@@ -967,5 +965,61 @@ fn script_fallback_arrow_signature_handles_non_ascii_name() {
     std::fs::write(root.join("a.ts"), worktree).unwrap();
 
     assert_eq!(staged_after_plan(&root, "a.ts"), worktree);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn new_test_function_with_attribute_and_blank_lines_is_not_staged() {
+    let root = repo("new-test-function");
+    let base = "fn run() {}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn old() {\n        assert!(run() == ());\n    }\n}\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "fn run() {}\n\n#[cfg(test)]\nmod tests {\n    use super::*;\n\n    #[test]\n    fn old() {\n        assert!(run() == ());\n    }\n\n    #[test]\n    fn added() {\n        assert_eq!(1, 1);\n    }\n}\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+    assert_eq!(stage_all(&root), base);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn new_attribute_on_existing_function_is_staged() {
+    let root = repo("existing-function-attribute");
+    let base = "fn run() {}\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "#[inline]\nfn run() {}\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+    assert_eq!(stage_all(&root), worktree);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn new_declaration_with_attributes_and_inner_blank_line_is_staged() {
+    let root = repo("declaration-with-blank");
+    let base = "fn tail() {}\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "#[derive(Debug)]\nstruct Health {\n    ok: bool,\n\n    app: &'static str,\n}\n\nfn tail() {}\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+    assert_eq!(stage_all(&root), worktree);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn new_decorated_class_is_not_staged() {
+    let root = repo("new-decorated-class");
+    let base = "export function keep() {\n\treturn 1;\n}\n";
+    std::fs::write(root.join("a.ts"), base).unwrap();
+    git(&root, &["add", "a.ts"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "export function keep() {\n\treturn 1;\n}\n\n@sealed\nclass Added {}\n";
+    std::fs::write(root.join("a.ts"), worktree).unwrap();
+
+    assert_eq!(staged_after_plan(&root, "a.ts"), base);
     let _ = std::fs::remove_dir_all(&root);
 }

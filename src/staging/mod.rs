@@ -6,4 +6,4 @@ mod policy;
 #[cfg(test)]
 mod tests;
 
-pub use plan::{HunkAction, plan};
+pub use plan::{ChangeAction, plan};

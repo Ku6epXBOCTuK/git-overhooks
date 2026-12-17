@@ -274,7 +274,7 @@ fn manifests_and_new_files_from_workspace_are_staged() {
     let root = fixture_repo(name);
     let output = auto(&root, &[]);
     assert!(output.contains("4 whole file(s)"), "{output}");
-    assert!(output.contains("0 hunk(s) staged, 0 skipped"), "{output}");
+    assert!(output.contains("0 change(s) staged, 0 skipped"), "{output}");
     for path in [
         "Cargo.toml",
         "Cargo.lock",
@@ -294,7 +294,7 @@ fn rust_module_and_import_lists_are_staged() {
     let name = "rust_use_and_module_lists";
     let root = fixture_repo(name);
     let output = auto(&root, &[]);
-    assert!(output.contains("4 hunk(s) staged, 0 skipped"), "{output}");
+    assert!(output.contains("4 change(s) staged, 0 skipped"), "{output}");
     assert_staged_from(&root, "crates/core/src/lib.rs", name, "worktree");
 
     cleanup(&root);
@@ -305,7 +305,7 @@ fn rust_signature_and_call_argument_edits_are_staged() {
     let name = "rust_signature_and_call_arguments";
     let root = fixture_repo(name);
     let output = auto(&root, &[]);
-    assert!(output.contains("3 hunk(s) staged, 0 skipped"), "{output}");
+    assert!(output.contains("4 change(s) staged, 0 skipped"), "{output}");
     assert_staged_from(&root, "crates/core/src/documents/mod.rs", name, "worktree");
 
     cleanup(&root);
@@ -316,7 +316,7 @@ fn rust_mixed_hunk_stages_signature_only() {
     let name = "rust_mixed_new_statements";
     let root = fixture_repo(name);
     let output = auto(&root, &[]);
-    assert!(output.contains("1 hunk(s) staged, 1 skipped"), "{output}");
+    assert!(output.contains("1 change(s) staged, 1 skipped"), "{output}");
     assert_staged_from(&root, "crates/core/src/documents/mod.rs", name, "expected");
 
     cleanup(&root);
@@ -327,7 +327,7 @@ fn rust_enum_variants_and_array_elements_are_staged() {
     let name = "rust_enum_and_array_edits";
     let root = fixture_repo(name);
     let output = auto(&root, &[]);
-    assert!(output.contains("2 hunk(s) staged, 2 skipped"), "{output}");
+    assert!(output.contains("3 change(s) staged, 1 skipped"), "{output}");
     assert_staged_from(&root, "crates/core/src/common/error.rs", name, "expected");
 
     cleanup(&root);
@@ -338,7 +338,7 @@ fn typescript_new_function_and_object_field_leave_logic_unstaged() {
     let name = "typescript_new_helpers";
     let root = fixture_repo(name);
     let output = auto(&root, &[]);
-    assert!(output.contains("1 hunk(s) staged, 1 skipped"), "{output}");
+    assert!(output.contains("0 change(s) staged, 2 skipped"), "{output}");
     assert_staged_from(&root, "src/lib/api/auth/session.ts", name, "expected");
     assert_staged_from(&root, "src/lib/api/auth/routing.spec.ts", name, "base");
 
@@ -350,7 +350,7 @@ fn svelte_heuristics_stage_import_and_skip_new_logic() {
     let name = "svelte_heuristics";
     let root = fixture_repo(name);
     let output = auto(&root, &[]);
-    assert!(output.contains("2 hunk(s) staged, 2 skipped"), "{output}");
+    assert!(output.contains("1 change(s) staged, 3 skipped"), "{output}");
     assert_staged_from(
         &root,
         "src/lib/components/auth/SessionControl.svelte",

@@ -248,10 +248,10 @@ EXIT CODE
   package files. New and renamed package files are staged too.
 
   Rust, TypeScript, JavaScript and JSX files are parsed into syntax trees.
-  A change is staged when every changed token lies in a mechanical element
-  compared between the index and the working tree. An empty line is staged.
-  A removed line is staged when it belongs to a mechanical element; deleting
-  a statement stays unstaged.
+  A change is staged when it is a complete mechanical change between the
+  index and the working tree. A single inserted empty line is staged; empty
+  lines around unstaged code stay unstaged. A removed line is staged when it
+  belongs to a mechanical element; deleting a statement stays unstaged.
 
   Mechanical elements:
   - A call argument inside an existing call. Changed arguments are checked
@@ -260,7 +260,10 @@ EXIT CODE
     the code. Review algorithms and control flow, not the field passed to a
     call; wrong fields are caught by type checks and tests.
   - A struct, enum, interface, type alias, field, enum variant, array
-    element, import or attribute. New declarations of these kinds are staged.
+    element or import, including its attributes. New declarations of these
+    kinds are staged.
+  - Attributes of an existing function or existing declaration. Attributes
+    of a new function stay unstaged with the function.
   - A change inside an existing destructuring binding.
   - A function signature of a function already in the index. A signature
     covers attributes, modifiers, name, generics, parameters, where clause
@@ -283,7 +286,7 @@ SCOPE
   git diff; untracked package files are staged.
 
 EXIT CODE
-  0  the command completed, skipped hunks are reported
+  0  the command completed, skipped changes are reported
   1  git failed or the current folder is not a repository"#
     )]
     Auto(AutoArgs),

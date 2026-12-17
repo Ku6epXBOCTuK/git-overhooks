@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+use std::ops::Range;
 use std::path::Path;
 
 use crate::{
@@ -6,14 +7,12 @@ use crate::{
     git_util::{git, git_error, git_stdin, read_staged_bytes},
 };
 
-use super::classify::Decision;
-use super::diff::Group;
+use super::classify::Change;
 
-#[derive(Default)]
-pub(super) struct FileEdit {
-    pub(super) remove: BTreeSet<usize>,
-    pub(super) replace: BTreeMap<usize, String>,
-    pub(super) insert: BTreeMap<usize, Vec<String>>,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct TextEdit {
+    pub(super) old_span: Range<usize>,
+    pub(super) replacement: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,62 +40,33 @@ pub(super) fn index_entry(root: &Path, file: &str) -> Result<IndexEntry, AppErro
     })
 }
 
-pub(super) fn build_content(old: &[u8], edit: &FileEdit) -> Vec<u8> {
-    let trailing = old.ends_with(b"\n") || old.is_empty();
-    let mut lines: Vec<&[u8]> = old.split(|byte| *byte == b'\n').collect();
-    if old.is_empty() {
-        lines.clear();
-    } else if old.ends_with(b"\n") {
-        lines.pop();
-    }
-
-    let mut result: Vec<&[u8]> = Vec::new();
-    if let Some(first) = edit.insert.get(&0) {
-        result.extend(first.iter().map(String::as_bytes));
-    }
-    for (index, line) in lines.iter().enumerate() {
-        let at = index + 1;
-        if edit.remove.contains(&at) {
-            if let Some(replacement) = edit.replace.get(&at) {
-                result.push(replacement.as_bytes());
-            }
-        } else {
-            result.push(line);
+pub(super) fn build_content(old: &[u8], edits: &[TextEdit]) -> Vec<u8> {
+    let mut sorted: Vec<&TextEdit> = edits.iter().collect();
+    sorted.sort_by_key(|edit| edit.old_span.start);
+    let mut content = Vec::with_capacity(old.len());
+    let mut cursor = 0usize;
+    for edit in sorted {
+        if edit.old_span.start < cursor || edit.old_span.end > old.len() {
+            continue;
         }
-        if let Some(extra) = edit.insert.get(&at) {
-            result.extend(extra.iter().map(String::as_bytes));
-        }
+        content.extend_from_slice(&old[cursor..edit.old_span.start]);
+        content.extend_from_slice(edit.replacement.as_bytes());
+        cursor = edit.old_span.end;
     }
-
-    let mut content = Vec::new();
-    for (index, line) in result.iter().enumerate() {
-        if index > 0 {
-            content.push(b'\n');
-        }
-        content.extend_from_slice(line);
-    }
-    if trailing && !result.is_empty() {
-        content.push(b'\n');
-    }
+    content.extend_from_slice(&old[cursor..]);
     content
 }
 
 pub(super) fn stage_accepted(
     root: &Path,
-    accepted: &[(Group, Decision)],
+    accepted: &BTreeMap<String, Vec<Change>>,
     baseline: &BTreeMap<String, IndexEntry>,
 ) -> Result<(), AppError> {
     if accepted.is_empty() {
         return Ok(());
     }
 
-    let mut files: BTreeMap<&str, FileEdit> = BTreeMap::new();
-    for (group, decision) in accepted {
-        let edit = files.entry(&group.file).or_default();
-        decision.apply_to(edit);
-    }
-
-    for (file, edit) in files {
+    for (file, changes) in accepted {
         let current = index_entry(root, file)?;
         let Some(base) = baseline.get(file) else {
             return Err(git_error(
@@ -110,8 +80,15 @@ pub(super) fn stage_accepted(
                 format!("index entry for {file} changed since plan"),
             ));
         }
+        let edits: Vec<TextEdit> = changes
+            .iter()
+            .map(|change| TextEdit {
+                old_span: change.old_span.clone(),
+                replacement: change.replacement.clone(),
+            })
+            .collect();
         let old = read_staged_bytes(root, file)?;
-        let content = build_content(&old, &edit);
+        let content = build_content(&old, &edits);
         let hash = git_stdin(root, &["hash-object", "-w", "--stdin"], &content)?;
         let hash = String::from_utf8_lossy(&hash).trim().to_string();
         git(
