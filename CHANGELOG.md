@@ -2,6 +2,20 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## [v0.7.0](https://github.com/Ku6epXBOCTuK/git-overhooks/compare/8fae225a1c448b167eee84718bc7f344ff9bae7f..v0.7.0) - 2026-12-17
+#### Features
+- (**comments**) add rust-only safety keyword - ([ac965d3](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/ac965d3f4874dc9fcf504202fd785f05265a6a54)) - Ku6epXBOCTuK
+#### Bug Fixes
+- (**check**) propagate source read errors instead of skipping - ([c33896d](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/c33896ddd1bffe4acf33166167a192911fb05a08)) - Ku6epXBOCTuK
+- (**hooks**) preserve foreign core.hooksPath on uninstall - ([902360d](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/902360d3e09f737609865b9aa0e6647838a39b3b)) - Ku6epXBOCTuK
+#### Refactoring
+- (**auto**) decide staged changes by syntax constructs - ([812d0e1](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/812d0e177dc19387d48ac35a11024dda033e48c0)) - Ku6epXBOCTuK
+- (**auto**) split staging pipeline and move lang rules to syntax - ([8fae225](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/8fae225a1c448b167eee84718bc7f344ff9bae7f)) - Ku6epXBOCTuK
+- (**syntax**) split language fallback rules - ([cc3a5fc](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/cc3a5fcbd06c108b78842d86ee20dd5a04831086)) - Ku6epXBOCTuK
+- (**syntax**) centralize language detection across checks - ([372aeee](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/372aeeef2f19598106d969d030169e1d39d64374)) - Ku6epXBOCTuK
+
+- - -
+
 ## [v0.6.0](https://github.com/Ku6epXBOCTuK/git-overhooks/compare/149bd8d7f30fa47a1b39305f1f68ae38c5747f52..v0.6.0) - 2026-12-16
 #### Features
 - (**auto**) classify mechanical changes with syntax trees - ([149bd8d](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/149bd8d7f30fa47a1b39305f1f68ae38c5747f52)) - Ku6epXBOCTuK
