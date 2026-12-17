@@ -2,6 +2,16 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## [v0.8.0](https://github.com/Ku6epXBOCTuK/git-overhooks/compare/9119032b7af2c9fa4c918048989e9b02de58ab4a..v0.8.0) - 2026-12-17
+#### Features
+- (**staging**) stage identifier renames in auto - ([a2a0596](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/a2a059627ac0dae21feea50bdb6e3aa0e6fe71a6)) - Ku6epXBOCTuK
+#### Bug Fixes
+- (**comments**) parse comments with spans and token tags - ([4e34f48](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/4e34f4808f12f3939684ad791866ae4c499894e9)) - Ku6epXBOCTuK
+#### Refactoring
+- (**hooks**) model scan, exit and runned dependencies with types - ([eada289](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/eada2895e42b3aa9a0311d9bdfa585c6d4f4d721)) - Ku6epXBOCTuK
+
+- - -
+
 ## [v0.7.0](https://github.com/Ku6epXBOCTuK/git-overhooks/compare/8fae225a1c448b167eee84718bc7f344ff9bae7f..v0.7.0) - 2026-12-17
 #### Features
 - (**comments**) add rust-only safety keyword - ([ac965d3](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/ac965d3f4874dc9fcf504202fd785f05265a6a54)) - Ku6epXBOCTuK
