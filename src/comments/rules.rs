@@ -1,3 +1,5 @@
+use crate::syntax::Language;
+
 use super::{
     config::CommentConfig,
     parser::{CommentBlock, CommentKind},
@@ -142,7 +144,7 @@ pub struct Outcome {
     pub keyword: Option<Keyword>,
 }
 
-pub fn apply(block: &CommentBlock, config: &CommentConfig) -> Outcome {
+pub fn apply(block: &CommentBlock, config: &CommentConfig, language: Language) -> Outcome {
     if block.kind == CommentKind::RustDoc {
         let actions = if block.contents.iter().any(|line| !line.is_ascii()) {
             vec![Action::DocNonAscii]
@@ -173,7 +175,7 @@ pub fn apply(block: &CommentBlock, config: &CommentConfig) -> Outcome {
     let head_info = parse_head(&contents[head], is_block);
 
     let keyword = if let Some(info) = &head_info {
-        if let Some(canonical) = config.canonical_keyword(&info.word) {
+        if let Some(canonical) = config.canonical_keyword(&info.word, language) {
             let line = contents[head].clone();
             let zone = line[info.zone_start..info.zone_end].to_string();
 
@@ -236,6 +238,7 @@ mod tests {
 
     fn blocks(source: &str) -> Vec<CommentBlock> {
         let syntax = Syntax {
+            language: Language::JsTs,
             line: &["//"],
             block: true,
             html: false,
@@ -269,7 +272,11 @@ mod tests {
     }
 
     fn outcome(source: &str) -> Outcome {
-        apply(&blocks(source).remove(0), &CommentConfig::default())
+        apply(
+            &blocks(source).remove(0),
+            &CommentConfig::default(),
+            Language::JsTs,
+        )
     }
 
     fn rust_outcome(source: &str) -> Outcome {
@@ -277,7 +284,7 @@ mod tests {
         let block =
             parser::parse_with_doc(source, &syntax, false, &Directives::default()).remove(0);
         assert_eq!(block.kind, CommentKind::RustDoc);
-        apply(&block, &CommentConfig::default())
+        apply(&block, &CommentConfig::default(), syntax.language)
     }
 
     #[test]

@@ -363,6 +363,7 @@ mod tests {
 
     fn syntax(style: StringStyle) -> Syntax {
         Syntax {
+            language: crate::syntax::Language::JsTs,
             line: &["//"],
             block: true,
             html: false,

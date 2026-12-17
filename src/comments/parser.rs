@@ -5,6 +5,7 @@ use super::doc::{self, DocPolicy, Marker};
 use super::strings::StringStyle;
 
 pub struct Syntax {
+    pub language: Language,
     pub line: &'static [&'static str],
     pub block: bool,
     pub html: bool,
@@ -75,6 +76,7 @@ pub fn syntax_for(language: Language) -> Syntax {
     };
 
     Syntax {
+        language,
         line,
         block,
         html,
@@ -537,6 +539,7 @@ mod tests {
 
     fn slash() -> Syntax {
         Syntax {
+            language: Language::JsTs,
             line: SLASH,
             block: true,
             html: false,
@@ -547,6 +550,7 @@ mod tests {
 
     fn hash() -> Syntax {
         Syntax {
+            language: Language::Python,
             line: HASH,
             block: false,
             html: false,
@@ -557,6 +561,7 @@ mod tests {
 
     fn markup() -> Syntax {
         Syntax {
+            language: Language::Markup,
             line: SLASH,
             block: true,
             html: true,
@@ -567,6 +572,7 @@ mod tests {
 
     fn script() -> Syntax {
         Syntax {
+            language: Language::JsTs,
             line: SLASH,
             block: true,
             html: false,

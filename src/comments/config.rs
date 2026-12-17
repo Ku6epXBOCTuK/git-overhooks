@@ -3,7 +3,7 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use crate::{error::AppError, hooks::HooksFile, hooks_path::HooksPathFile};
+use crate::{error::AppError, hooks::HooksFile, hooks_path::HooksPathFile, syntax::Language};
 
 pub use crate::common::{CONFIG_FILE, IGNORE_FILE};
 
@@ -19,11 +19,13 @@ doc_paths = []
 directives = []
 
 # NOTE: key is the canonical spelling, values are punctuation variants.
+# A table value scopes the keyword to one language: SAFETY = { language = "rust" }.
 # Case is normalized automatically, so list only the dashes you accept.
 [comments.keywords]
 NOTE = []
 TODO = ["to-do"]
 FIXME = ["fix-me"]
+SAFETY = { language = "rust" }
 "#;
 
 pub const DEFAULT_IGNORE: &str = r#"# Global ignore patterns for goh.
@@ -195,6 +197,7 @@ impl Directives {
 pub struct Keyword {
     pub canonical: String,
     pub aliases: Vec<String>,
+    pub language: Option<Language>,
 }
 
 impl Keyword {
@@ -202,10 +205,22 @@ impl Keyword {
         Self {
             canonical: name.to_ascii_uppercase(),
             aliases,
+            language: None,
         }
     }
 
-    pub fn matches(&self, folded: &str) -> bool {
+    pub fn in_language(name: &str, aliases: Vec<String>, language: Language) -> Self {
+        Self {
+            canonical: name.to_ascii_uppercase(),
+            aliases,
+            language: Some(language),
+        }
+    }
+
+    pub fn matches(&self, folded: &str, language: Language) -> bool {
+        if self.language.is_some_and(|only| only != language) {
+            return false;
+        }
         fold(&self.canonical) == folded || self.aliases.iter().any(|alias| fold(alias) == folded)
     }
 }
@@ -225,6 +240,7 @@ impl Default for CommentConfig {
                 Keyword::new("NOTE", Vec::new()),
                 Keyword::new("TODO", vec!["to-do".to_string()]),
                 Keyword::new("FIXME", vec!["fix-me".to_string()]),
+                Keyword::in_language("SAFETY", Vec::new(), Language::Rust),
             ],
             max_lines: 3,
             doc_paths: Vec::new(),
@@ -245,9 +261,41 @@ pub(crate) struct FileConfig {
 #[serde(deny_unknown_fields)]
 struct CommentsFile {
     max_lines: Option<usize>,
-    keywords: Option<BTreeMap<String, Vec<String>>>,
+    keywords: Option<BTreeMap<String, KeywordSpec>>,
     doc_paths: Option<Vec<String>>,
     directives: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum KeywordSpec {
+    Aliases(Vec<String>),
+    Scoped(ScopedKeyword),
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScopedKeyword {
+    language: String,
+    #[serde(default)]
+    aliases: Vec<String>,
+}
+
+impl KeywordSpec {
+    fn into_keyword(self, name: &str) -> Result<Keyword, String> {
+        match self {
+            Self::Aliases(aliases) => Ok(Keyword::new(name, aliases)),
+            Self::Scoped(spec) => {
+                let language = Language::from_config_name(&spec.language).ok_or_else(|| {
+                    format!(
+                        "unknown language {:?} for keyword {name}: expected \"rust\"",
+                        spec.language
+                    )
+                })?;
+                Ok(Keyword::in_language(name, spec.aliases, language))
+            }
+        }
+    }
 }
 
 /// NOTE: doc paths follow the .gohignore shape: a trailing `/**` and a
@@ -271,14 +319,14 @@ impl CommentConfig {
         })
     }
 
-    pub fn canonical_keyword(&self, word: &str) -> Option<String> {
+    pub fn canonical_keyword(&self, word: &str, language: Language) -> Option<String> {
         let folded = fold(word);
         if folded.is_empty() {
             return None;
         }
         self.keywords
             .iter()
-            .find(|keyword| keyword.matches(&folded))
+            .find(|keyword| keyword.matches(&folded, language))
             .map(|keyword| keyword.canonical.clone())
     }
 
@@ -287,24 +335,21 @@ impl CommentConfig {
     pub fn load(global_path: Option<&Path>, project_path: Option<&Path>) -> Result<Self, AppError> {
         let mut config = Self::default();
 
-        if let Some(path) = global_path
-            && let Some(file) = read_file(path)?
-        {
-            config.apply(file);
-        }
-
-        if let Some(path) = project_path
-            && let Some(file) = read_file(path)?
-        {
-            config.apply(file);
+        for path in [global_path, project_path].into_iter().flatten() {
+            if let Some(file) = read_file(path)? {
+                config.apply(file).map_err(|message| AppError::Config {
+                    path: path.display().to_string(),
+                    message,
+                })?;
+            }
         }
 
         Ok(config)
     }
 
-    fn apply(&mut self, file: FileConfig) {
+    fn apply(&mut self, file: FileConfig) -> Result<(), String> {
         let Some(comments) = file.comments else {
-            return;
+            return Ok(());
         };
 
         if let Some(max_lines) = comments.max_lines {
@@ -316,8 +361,8 @@ impl CommentConfig {
         {
             self.keywords = keywords
                 .into_iter()
-                .map(|(name, aliases)| Keyword::new(&name, aliases))
-                .collect();
+                .map(|(name, spec)| spec.into_keyword(&name))
+                .collect::<Result<_, _>>()?;
         }
 
         if let Some(doc_paths) = comments.doc_paths {
@@ -327,6 +372,8 @@ impl CommentConfig {
         if let Some(directives) = comments.directives {
             self.directives.extend(directives);
         }
+
+        Ok(())
     }
 }
 
@@ -374,24 +421,55 @@ mod tests {
     #[test]
     fn defaults() {
         let config = CommentConfig::default();
+        let language = Language::JsTs;
         assert_eq!(config.max_lines, 3);
-        assert_eq!(config.keywords.len(), 3);
-        assert_eq!(config.canonical_keyword("NOTE").as_deref(), Some("NOTE"));
-        assert_eq!(config.canonical_keyword("todo").as_deref(), Some("TODO"));
-        assert_eq!(config.canonical_keyword("ToDo").as_deref(), Some("TODO"));
-        assert_eq!(config.canonical_keyword("to-do").as_deref(), Some("TODO"));
-        assert_eq!(config.canonical_keyword("Fix-Me").as_deref(), Some("FIXME"));
-        assert_eq!(config.canonical_keyword("BUGFIX"), None);
-        assert_eq!(config.canonical_keyword("to_do"), None);
+        assert_eq!(
+            config.canonical_keyword("NOTE", language).as_deref(),
+            Some("NOTE")
+        );
+        assert_eq!(
+            config.canonical_keyword("todo", language).as_deref(),
+            Some("TODO")
+        );
+        assert_eq!(
+            config.canonical_keyword("ToDo", language).as_deref(),
+            Some("TODO")
+        );
+        assert_eq!(
+            config.canonical_keyword("to-do", language).as_deref(),
+            Some("TODO")
+        );
+        assert_eq!(
+            config.canonical_keyword("Fix-Me", language).as_deref(),
+            Some("FIXME")
+        );
+        assert_eq!(
+            config
+                .canonical_keyword("safety", Language::Rust)
+                .as_deref(),
+            Some("SAFETY")
+        );
+        assert_eq!(config.canonical_keyword("SAFETY", language), None);
+        assert_eq!(config.canonical_keyword("BUGFIX", language), None);
+        assert_eq!(config.canonical_keyword("to_do", language), None);
     }
 
     #[test]
     fn parse_config() {
         let path = write_file("goh-config-test", CONFIG_FILE, DEFAULT_CONFIG);
         let config = CommentConfig::load(Some(&path), None).unwrap();
-        assert_eq!(config.keywords.len(), 3);
         assert_eq!(config.max_lines, 3);
-        assert_eq!(config.canonical_keyword("to-do").as_deref(), Some("TODO"));
+        assert_eq!(
+            config.canonical_keyword("to-do", Language::JsTs).as_deref(),
+            Some("TODO")
+        );
+        assert_eq!(
+            config
+                .canonical_keyword("SAFETY", Language::Rust)
+                .as_deref(),
+            Some("SAFETY")
+        );
+        assert_eq!(config.canonical_keyword("SAFETY", Language::JsTs), None);
     }
 
     #[test]
@@ -402,16 +480,16 @@ mod tests {
             "[comments.keywords]\nBUGFIX = [\"bug-fix\"]\n",
         );
         let config = CommentConfig::load(Some(&path), None).unwrap();
-        assert_eq!(config.keywords.len(), 1);
+        let language = Language::JsTs;
         assert_eq!(
-            config.canonical_keyword("bug-fix").as_deref(),
+            config.canonical_keyword("bug-fix", language).as_deref(),
             Some("BUGFIX")
         );
         assert_eq!(
-            config.canonical_keyword("BUGFix").as_deref(),
+            config.canonical_keyword("BUGFix", language).as_deref(),
             Some("BUGFIX")
         );
-        assert_eq!(config.canonical_keyword("TODO"), None);
+        assert_eq!(config.canonical_keyword("TODO", language), None);
     }
 
     #[test]
@@ -423,7 +501,9 @@ mod tests {
         );
         let config = CommentConfig::load(Some(&path), None).unwrap();
         assert_eq!(
-            config.canonical_keyword("warn-me").as_deref(),
+            config
+                .canonical_keyword("warn-me", Language::JsTs)
+                .as_deref(),
             Some("WARNING")
         );
     }
@@ -447,8 +527,13 @@ mod tests {
             "[comments]\nmax_lines = 7\n",
         );
         let config = CommentConfig::load(Some(&global), Some(&project)).unwrap();
+        let language = Language::JsTs;
         assert_eq!(config.max_lines, 7);
-        assert_eq!(config.keywords.len(), 1);
+        assert_eq!(
+            config.canonical_keyword("NOTE", language).as_deref(),
+            Some("NOTE")
+        );
+        assert_eq!(config.canonical_keyword("TODO", language), None);
     }
 
     #[test]
@@ -464,9 +549,23 @@ mod tests {
             "[comments.keywords]\nFIXME = []\n",
         );
         let config = CommentConfig::load(Some(&global), Some(&project)).unwrap();
-        assert_eq!(config.keywords.len(), 1);
-        assert_eq!(config.canonical_keyword("FIXME").as_deref(), Some("FIXME"));
-        assert_eq!(config.canonical_keyword("NOTE"), None);
+        let language = Language::JsTs;
+        assert_eq!(
+            config.canonical_keyword("FIXME", language).as_deref(),
+            Some("FIXME")
+        );
+        assert_eq!(config.canonical_keyword("NOTE", language), None);
+    }
+
+    #[test]
+    fn unknown_keyword_language_is_an_error() {
+        let path = write_file(
+            "goh-config-test-language",
+            CONFIG_FILE,
+            "[comments.keywords]\nSAFETY = { language = \"cobol\" }\n",
+        );
+        let err = CommentConfig::load(Some(&path), None).unwrap_err();
+        assert!(err.to_string().contains("cobol"), "{err}");
     }
 
     #[test]

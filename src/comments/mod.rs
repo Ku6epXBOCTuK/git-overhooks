@@ -58,7 +58,7 @@ pub fn process_source(
     let mut changed = false;
 
     for block in blocks.iter().rev() {
-        let outcome = rules::apply(block, config);
+        let outcome = rules::apply(block, config, syntax.language);
         let keyword = outcome.keyword.as_ref().map(|k| k.canonical.clone());
         let original = outcome.keyword.as_ref().map(|k| k.raw.clone());
 
@@ -290,6 +290,7 @@ mod tests {
 
     fn syntax() -> Syntax {
         Syntax {
+            language: crate::syntax::Language::JsTs,
             line: &["//"],
             block: true,
             html: false,
@@ -348,6 +349,7 @@ mod tests {
     fn string_content_is_not_treated_as_a_comment() {
         let source = "let a = r#\"\n    // text\n\"#;\n// drop me\n";
         let rust = Syntax {
+            language: crate::syntax::Language::Rust,
             strings: crate::comments::strings::StringStyle::Raw,
             ..syntax()
         };
@@ -659,6 +661,18 @@ mod tests {
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].action, Action::NoKeyword);
         assert_eq!(findings[0].line, 1);
+    }
+
+    #[test]
+    fn safety_keyword_is_scoped_to_rust() {
+        let source = "// SAFETY: pointer is valid\nunsafe {}\n";
+        let (output, findings) = run_rust(source, false);
+        assert_eq!(output, None);
+        assert!(findings.is_empty());
+
+        let (_, findings) = run(source);
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].action, Action::NoKeyword);
     }
 
     #[test]

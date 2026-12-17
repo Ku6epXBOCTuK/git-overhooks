@@ -43,6 +43,7 @@ COMMENTS
    Text inside string literals is not a comment.
 
 RULES
+   Standard keywords: NOTE, TODO, FIXME, and SAFETY in Rust files only.
    The keyword is the first word of the first non-empty line of the block.
    Decorations are stripped: **NOTE, [NOTE], 1. NOTE, - NOTE.
    The keyword is case insensitive: to-do becomes TODO, fix-me becomes FIXME.
@@ -63,7 +64,9 @@ SETTINGS
    The project file overrides the global one, setting by setting. The keywords table is
    replaced as a whole.
    [comments] keys: max_lines (default 3), doc_paths (default []), directives
-   (default []), keywords table. Extra directives extend the built-in list;
+   (default []), keywords table. A keyword value is a list of aliases or a table
+   with language = "rust" and optional aliases: SAFETY = { language = "rust" }.
+   Extra directives extend the built-in list;
    they are case-insensitive prefixes, so "swiftlint:" covers swiftlint:disable.
    doc_paths patterns are relative to the repository root; a trailing /** or / is
    dropped, so "src/components/**" covers every file in that directory. Empty

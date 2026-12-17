@@ -95,6 +95,13 @@ impl Language {
                 .map(move |extension| (*language, *extension))
         })
     }
+
+    pub(crate) fn from_config_name(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "rust" => Some(Self::Rust),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(test)]
