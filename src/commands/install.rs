@@ -7,7 +7,7 @@ use crate::{
     common::{BIN_DIR, GIT_HOOKS, HOOKS_DIR, app_dir, use_dir, warn_user},
     error::AppError,
     hooks::Check,
-    hooks_path::{self, HooksPathStatus},
+    hooks_path::{self, InstallMode, InstallOutcome},
 };
 use clap::Args;
 use tracing::{info, warn};
@@ -128,27 +128,22 @@ pub fn command_install(args: &InstallArgs) -> Result<(), AppError> {
 
     info!("Hooks created ok");
 
-    let installed = hooks_path::installed_dir()?;
+    let mode = if args.force {
+        InstallMode::Overwrite
+    } else {
+        InstallMode::KeepExisting
+    };
 
-    match hooks_path::status(&installed)? {
-        HooksPathStatus::Healthy => {
-            info!("core.hooksPath already points to {}", installed.display());
+    match hooks_path::install_global(mode)? {
+        InstallOutcome::AlreadyManaged => {
+            info!("core.hooksPath already points to {}", bin_dir.display());
         }
-        HooksPathStatus::Missing => {
-            hooks_path::set_global(&bin_dir)?;
+        InstallOutcome::Set => {
             info!("core.hooksPath set to {}", bin_dir.display());
         }
-        HooksPathStatus::Drifted(current) if args.force => {
-            warn!("Overwriting core.hooksPath: {}", current.display());
-            hooks_path::save_previous(&current)?;
-            hooks_path::set_global(&bin_dir)?;
+        InstallOutcome::Replaced(previous) => {
+            warn!("Overwriting core.hooksPath: {}", previous.display());
             info!("core.hooksPath set to {}", bin_dir.display());
-        }
-        HooksPathStatus::Drifted(current) => {
-            return Err(AppError::HooksPathDrift {
-                current,
-                expected: installed,
-            });
         }
     }
 

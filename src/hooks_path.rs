@@ -19,6 +19,27 @@ pub(crate) enum HooksPathStatus {
     Drifted(PathBuf),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum InstallMode {
+    KeepExisting,
+    Overwrite,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum InstallOutcome {
+    AlreadyManaged,
+    Set,
+    Replaced(PathBuf),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum UninstallOutcome {
+    Restored(PathBuf),
+    Removed,
+    NotSet,
+    Foreign(PathBuf),
+}
+
 #[derive(Debug, Default, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct HooksPathFile {
@@ -26,60 +47,78 @@ pub(crate) struct HooksPathFile {
     pub(crate) previous: Option<String>,
 }
 
-pub(crate) fn installed_dir() -> Result<PathBuf, AppError> {
-    let dir = app_dir().join(BIN_DIR);
-    if !dir.is_dir() {
-        return Err(AppError::HooksPathBinMissing(dir));
-    }
-    Ok(dunce::canonicalize(&dir)?)
+#[derive(Debug, Default)]
+struct GitConfig {
+    global: Option<PathBuf>,
 }
 
-pub(crate) fn current_global() -> Result<Option<PathBuf>, AppError> {
-    let output = Command::new("git")
-        .args(["config", "--global", "--get", "core.hooksPath"])
-        .output()?;
-
-    match output.status.code() {
-        Some(0) => {
-            let value = std::str::from_utf8(&output.stdout).map_err(|err| AppError::GitConfig {
-                detail: err.to_string(),
-            })?;
-            let value = value.trim();
-            if value.is_empty() {
-                Ok(None)
-            } else {
-                Ok(Some(PathBuf::from(value)))
-            }
+impl GitConfig {
+    fn command(&self) -> Command {
+        let mut command = Command::new("git");
+        if let Some(path) = &self.global {
+            command.env("GIT_CONFIG_GLOBAL", path);
         }
-        Some(1) => Ok(None),
-        _ => Err(git_config_error(&output)),
+        command
     }
-}
 
-pub(crate) fn set_global(path: &Path) -> Result<(), AppError> {
-    let status = Command::new("git")
-        .args(["config", "--global", "core.hooksPath"])
-        .arg(path)
-        .status()?;
+    fn current_global(&self) -> Result<Option<PathBuf>, AppError> {
+        let output = self
+            .command()
+            .args(["config", "--global", "--get", "core.hooksPath"])
+            .output()?;
 
-    if status.success() {
-        Ok(())
-    } else {
-        Err(AppError::GitConfig {
-            detail: format!("git config exited with {status}"),
-        })
+        match output.status.code() {
+            Some(0) => {
+                let value =
+                    std::str::from_utf8(&output.stdout).map_err(|err| AppError::GitConfig {
+                        detail: err.to_string(),
+                    })?;
+                let value = value.trim();
+                if value.is_empty() {
+                    Ok(None)
+                } else {
+                    Ok(Some(PathBuf::from(value)))
+                }
+            }
+            Some(1) => Ok(None),
+            _ => Err(git_config_error(&output)),
+        }
     }
-}
 
-pub(crate) fn unset_global() -> Result<bool, AppError> {
-    let output = Command::new("git")
-        .args(["config", "--global", "--unset-all", "core.hooksPath"])
-        .output()?;
+    fn set_global(&self, path: &Path) -> Result<(), AppError> {
+        let status = self
+            .command()
+            .args(["config", "--global", "core.hooksPath"])
+            .arg(path)
+            .status()?;
 
-    match output.status.code() {
-        Some(0) => Ok(true),
-        Some(5) => Ok(false),
-        _ => Err(git_config_error(&output)),
+        if status.success() {
+            Ok(())
+        } else {
+            Err(AppError::GitConfig {
+                detail: format!("git config exited with {status}"),
+            })
+        }
+    }
+
+    fn unset_global(&self) -> Result<bool, AppError> {
+        let output = self
+            .command()
+            .args(["config", "--global", "--unset-all", "core.hooksPath"])
+            .output()?;
+
+        match output.status.code() {
+            Some(0) => Ok(true),
+            Some(5) => Ok(false),
+            _ => Err(git_config_error(&output)),
+        }
+    }
+
+    fn status(&self, managed: &Path) -> Result<HooksPathStatus, AppError> {
+        match self.current_global()? {
+            None => Ok(HooksPathStatus::Missing),
+            Some(current) => Ok(classify(&current, managed)),
+        }
     }
 }
 
@@ -101,11 +140,14 @@ fn normalized(path: &Path) -> String {
         .to_string()
 }
 
-pub(crate) fn classify(current: &Path, installed: &Path) -> HooksPathStatus {
-    if normalized(current) == normalized(installed) {
-        HooksPathStatus::Healthy
-    } else {
-        HooksPathStatus::Drifted(current.to_path_buf())
+fn same_normalized(left: &str, right: &str) -> bool {
+    #[cfg(windows)]
+    {
+        left.eq_ignore_ascii_case(right)
+    }
+    #[cfg(not(windows))]
+    {
+        left == right
     }
 }
 
@@ -116,18 +158,99 @@ fn canonical_or_identity(path: PathBuf) -> PathBuf {
     dunce::canonicalize(&path).unwrap_or(path)
 }
 
-pub(crate) fn is_same_dir(path: &Path, installed: &Path) -> bool {
-    matches!(
-        classify(&canonical_or_identity(path.to_path_buf()), installed),
+pub(crate) fn classify(current: &Path, installed: &Path) -> HooksPathStatus {
+    let current = canonical_or_identity(current.to_path_buf());
+    let installed = canonical_or_identity(installed.to_path_buf());
+    if same_normalized(&normalized(&current), &normalized(&installed)) {
         HooksPathStatus::Healthy
-    )
+    } else {
+        HooksPathStatus::Drifted(current)
+    }
+}
+
+fn same_dir(left: &Path, right: &Path) -> bool {
+    matches!(classify(left, right), HooksPathStatus::Healthy)
+}
+
+fn managed_dir() -> PathBuf {
+    app_dir().join(BIN_DIR)
+}
+
+pub(crate) fn installed_dir() -> Result<PathBuf, AppError> {
+    let dir = managed_dir();
+    if !dir.is_dir() {
+        return Err(AppError::HooksPathBinMissing(dir));
+    }
+    Ok(dunce::canonicalize(&dir)?)
 }
 
 pub(crate) fn status(installed: &Path) -> Result<HooksPathStatus, AppError> {
-    match current_global()? {
-        None => Ok(HooksPathStatus::Missing),
-        Some(current) => Ok(classify(&canonical_or_identity(current), installed)),
+    GitConfig::default().status(installed)
+}
+
+pub(crate) fn install_global(mode: InstallMode) -> Result<InstallOutcome, AppError> {
+    install_global_at(&managed_dir(), &config_path(), &GitConfig::default(), mode)
+}
+
+fn install_global_at(
+    managed: &Path,
+    config: &Path,
+    git: &GitConfig,
+    mode: InstallMode,
+) -> Result<InstallOutcome, AppError> {
+    match git.status(managed)? {
+        HooksPathStatus::Healthy => Ok(InstallOutcome::AlreadyManaged),
+        HooksPathStatus::Missing => {
+            clear_previous_at(config)?;
+            git.set_global(managed)?;
+            Ok(InstallOutcome::Set)
+        }
+        HooksPathStatus::Drifted(current) => match mode {
+            InstallMode::KeepExisting => Err(AppError::HooksPathDrift {
+                expected: canonical_or_identity(managed.to_path_buf()),
+                current,
+            }),
+            InstallMode::Overwrite => {
+                save_previous_at(config, &current)?;
+                git.set_global(managed)?;
+                Ok(InstallOutcome::Replaced(current))
+            }
+        },
     }
+}
+
+pub(crate) fn uninstall_global() -> Result<UninstallOutcome, AppError> {
+    uninstall_global_at(&managed_dir(), &config_path(), &GitConfig::default())
+}
+
+fn uninstall_global_at(
+    managed: &Path,
+    config: &Path,
+    git: &GitConfig,
+) -> Result<UninstallOutcome, AppError> {
+    let outcome = match git.status(managed)? {
+        HooksPathStatus::Healthy => {
+            let previous = read_previous_at(config)?;
+            match previous {
+                Some(previous) if !same_dir(&previous, managed) => {
+                    git.set_global(&previous)?;
+                    UninstallOutcome::Restored(previous)
+                }
+                _ => {
+                    if git.unset_global()? {
+                        UninstallOutcome::Removed
+                    } else {
+                        UninstallOutcome::NotSet
+                    }
+                }
+            }
+        }
+        HooksPathStatus::Missing => UninstallOutcome::NotSet,
+        HooksPathStatus::Drifted(current) => UninstallOutcome::Foreign(current),
+    };
+
+    clear_previous_at(config)?;
+    Ok(outcome)
 }
 
 fn config_path() -> PathBuf {
@@ -149,10 +272,6 @@ fn read_document(path: &Path) -> Result<Option<DocumentMut>, AppError> {
         })
 }
 
-pub(crate) fn save_previous(path: &Path) -> Result<(), AppError> {
-    save_previous_at(&config_path(), path)
-}
-
 fn save_previous_at(config: &Path, path: &Path) -> Result<(), AppError> {
     let mut document = read_document(config)?.unwrap_or_else(DocumentMut::new);
     let mut section = Table::new();
@@ -160,10 +279,6 @@ fn save_previous_at(config: &Path, path: &Path) -> Result<(), AppError> {
     document["hooks_path"] = Item::Table(section);
     fs::write(config, document.to_string())?;
     Ok(())
-}
-
-pub(crate) fn read_previous() -> Result<Option<PathBuf>, AppError> {
-    read_previous_at(&config_path())
 }
 
 fn read_previous_at(config: &Path) -> Result<Option<PathBuf>, AppError> {
@@ -180,10 +295,6 @@ fn read_previous_at(config: &Path) -> Result<Option<PathBuf>, AppError> {
     };
 
     Ok(Some(PathBuf::from(previous)))
-}
-
-pub(crate) fn clear_previous() -> Result<(), AppError> {
-    clear_previous_at(&config_path())
 }
 
 fn clear_previous_at(config: &Path) -> Result<(), AppError> {
@@ -209,51 +320,91 @@ fn clear_previous_at(config: &Path) -> Result<(), AppError> {
 mod tests {
     use super::*;
 
-    fn config_file(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("goh-path-{name}-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("goh.toml");
-        let _ = fs::remove_file(&path);
-        path
+    struct TestEnv {
+        dir: PathBuf,
+        managed: PathBuf,
+        config: PathBuf,
+        git: GitConfig,
+    }
+
+    impl TestEnv {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("goh-hooks-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            let managed = dir.join("bin");
+            let config = dir.join("goh.toml");
+            let git = GitConfig {
+                global: Some(dir.join("gitconfig")),
+            };
+            Self {
+                dir,
+                managed,
+                config,
+                git,
+            }
+        }
+
+        fn manage(&self) {
+            fs::create_dir_all(&self.managed).unwrap();
+            self.git.set_global(&self.managed).unwrap();
+        }
+
+        fn install(&self, mode: InstallMode) -> Result<InstallOutcome, AppError> {
+            install_global_at(&self.managed, &self.config, &self.git, mode)
+        }
+
+        fn uninstall(&self) -> Result<UninstallOutcome, AppError> {
+            uninstall_global_at(&self.managed, &self.config, &self.git)
+        }
+    }
+
+    impl Drop for TestEnv {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn assert_same_dir(left: &Path, right: &Path) {
+        assert!(
+            same_dir(left, right),
+            "expected {} to match {}",
+            left.display(),
+            right.display()
+        );
     }
 
     #[test]
     fn previous_path_round_trip_keeps_other_sections() {
-        let config = config_file("round-trip");
-        fs::write(&config, "[comments]\nmax_lines = 4\n").unwrap();
+        let env = TestEnv::new("round-trip");
+        fs::write(&env.config, "[comments]\nmax_lines = 4\n").unwrap();
 
-        save_previous_at(&config, Path::new("C:/other/hooks")).unwrap();
+        save_previous_at(&env.config, Path::new("C:/other/hooks")).unwrap();
         assert_eq!(
-            read_previous_at(&config).unwrap(),
+            read_previous_at(&env.config).unwrap(),
             Some(PathBuf::from("C:/other/hooks"))
         );
 
-        clear_previous_at(&config).unwrap();
-        assert_eq!(read_previous_at(&config).unwrap(), None);
-        let text = fs::read_to_string(&config).unwrap();
+        clear_previous_at(&env.config).unwrap();
+        assert_eq!(read_previous_at(&env.config).unwrap(), None);
+        let text = fs::read_to_string(&env.config).unwrap();
         assert!(text.contains("max_lines = 4"), "{text}");
         assert!(!text.contains("hooks_path"), "{text}");
-        let _ = fs::remove_file(&config);
     }
 
     #[test]
     fn unreadable_config_is_not_replaced() {
-        let dir = std::env::temp_dir().join(format!("goh-path-dir-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let env = TestEnv::new("unreadable");
 
-        assert!(save_previous_at(&dir, Path::new("C:/other/hooks")).is_err());
-
-        let _ = fs::remove_dir_all(&dir);
+        assert!(save_previous_at(&env.dir, Path::new("C:/other/hooks")).is_err());
     }
 
     #[test]
     fn empty_previous_path_is_absent() {
-        let config = config_file("empty");
-        fs::write(&config, "[hooks_path]\nprevious = ''\n").unwrap();
+        let env = TestEnv::new("empty");
+        fs::write(&env.config, "[hooks_path]\nprevious = ''\n").unwrap();
 
-        assert_eq!(read_previous_at(&config).unwrap(), None);
-        let _ = fs::remove_file(&config);
+        assert_eq!(read_previous_at(&env.config).unwrap(), None);
     }
 
     #[test]
@@ -285,5 +436,166 @@ mod tests {
             classify(other, Path::new("/home/goh/.config/goh/bin")),
             HooksPathStatus::Drifted(other.to_path_buf())
         );
+    }
+
+    #[test]
+    fn uninstall_leaves_foreign_path_without_previous() {
+        let env = TestEnv::new("foreign-no-previous");
+        let foreign = env.dir.join("my-hooks");
+        env.git.set_global(&foreign).unwrap();
+
+        let outcome = env.uninstall().unwrap();
+
+        let UninstallOutcome::Foreign(current) = outcome else {
+            panic!("expected foreign outcome, got {outcome:?}");
+        };
+        assert_same_dir(&current, &foreign);
+        assert_same_dir(&env.git.current_global().unwrap().unwrap(), &foreign);
+    }
+
+    #[test]
+    fn uninstall_leaves_foreign_path_with_previous() {
+        let env = TestEnv::new("foreign-previous");
+        let previous = env.dir.join("old-hooks");
+        let foreign = env.dir.join("my-hooks");
+        save_previous_at(&env.config, &previous).unwrap();
+        env.git.set_global(&foreign).unwrap();
+
+        let outcome = env.uninstall().unwrap();
+
+        let UninstallOutcome::Foreign(current) = outcome else {
+            panic!("expected foreign outcome, got {outcome:?}");
+        };
+        assert_same_dir(&current, &foreign);
+        assert_same_dir(&env.git.current_global().unwrap().unwrap(), &foreign);
+        assert_eq!(read_previous_at(&env.config).unwrap(), None);
+    }
+
+    #[test]
+    fn uninstall_removes_managed_path_without_previous() {
+        let env = TestEnv::new("remove-no-previous");
+        env.manage();
+
+        let outcome = env.uninstall().unwrap();
+
+        assert_eq!(outcome, UninstallOutcome::Removed);
+        assert_eq!(env.git.current_global().unwrap(), None);
+    }
+
+    #[test]
+    fn uninstall_restores_previous_for_managed_path() {
+        let env = TestEnv::new("restore");
+        let previous = env.dir.join("old-hooks");
+        save_previous_at(&env.config, &previous).unwrap();
+        env.manage();
+
+        let outcome = env.uninstall().unwrap();
+
+        let UninstallOutcome::Restored(restored) = outcome else {
+            panic!("expected restored outcome, got {outcome:?}");
+        };
+        assert_same_dir(&restored, &previous);
+        assert_same_dir(&env.git.current_global().unwrap().unwrap(), &previous);
+        assert_eq!(read_previous_at(&env.config).unwrap(), None);
+    }
+
+    #[test]
+    fn uninstall_removes_managed_path_when_previous_is_managed() {
+        let env = TestEnv::new("previous-managed");
+        save_previous_at(&env.config, &env.managed).unwrap();
+        env.manage();
+
+        let outcome = env.uninstall().unwrap();
+
+        assert_eq!(outcome, UninstallOutcome::Removed);
+        assert_eq!(env.git.current_global().unwrap(), None);
+        assert_eq!(read_previous_at(&env.config).unwrap(), None);
+    }
+
+    #[test]
+    fn uninstall_clears_previous_when_path_is_missing() {
+        let env = TestEnv::new("missing");
+        save_previous_at(&env.config, &env.dir.join("old-hooks")).unwrap();
+
+        let outcome = env.uninstall().unwrap();
+
+        assert_eq!(outcome, UninstallOutcome::NotSet);
+        assert_eq!(env.git.current_global().unwrap(), None);
+        assert_eq!(read_previous_at(&env.config).unwrap(), None);
+    }
+
+    #[test]
+    fn uninstall_recognizes_managed_path_without_bin_directory() {
+        let env = TestEnv::new("bin-missing");
+        env.git.set_global(&env.managed).unwrap();
+
+        let outcome = env.uninstall().unwrap();
+
+        assert_eq!(outcome, UninstallOutcome::Removed);
+        assert_eq!(env.git.current_global().unwrap(), None);
+    }
+
+    #[test]
+    fn install_records_previous_when_overwriting_foreign_path() {
+        let env = TestEnv::new("overwrite");
+        let foreign = env.dir.join("my-hooks");
+        env.git.set_global(&foreign).unwrap();
+
+        let outcome = env.install(InstallMode::Overwrite).unwrap();
+
+        let InstallOutcome::Replaced(replaced) = outcome else {
+            panic!("expected replaced outcome, got {outcome:?}");
+        };
+        assert_same_dir(&replaced, &foreign);
+        assert_same_dir(&env.git.current_global().unwrap().unwrap(), &env.managed);
+        let previous = read_previous_at(&env.config).unwrap().unwrap();
+        assert_same_dir(&previous, &foreign);
+    }
+
+    #[test]
+    fn install_clears_stale_previous_when_setting_missing_path() {
+        let env = TestEnv::new("set-missing");
+        save_previous_at(&env.config, &env.dir.join("old-hooks")).unwrap();
+
+        let outcome = env.install(InstallMode::KeepExisting).unwrap();
+
+        assert_eq!(outcome, InstallOutcome::Set);
+        assert_same_dir(&env.git.current_global().unwrap().unwrap(), &env.managed);
+        assert_eq!(read_previous_at(&env.config).unwrap(), None);
+    }
+
+    #[test]
+    fn install_keeps_previous_when_path_is_already_managed() {
+        let env = TestEnv::new("already-managed");
+        let previous = env.dir.join("old-hooks");
+        save_previous_at(&env.config, &previous).unwrap();
+        env.manage();
+
+        let outcome = env.install(InstallMode::KeepExisting).unwrap();
+
+        assert_eq!(outcome, InstallOutcome::AlreadyManaged);
+        assert_same_dir(&env.git.current_global().unwrap().unwrap(), &env.managed);
+        let saved = read_previous_at(&env.config).unwrap().unwrap();
+        assert_same_dir(&saved, &previous);
+    }
+
+    #[test]
+    fn install_without_overwrite_rejects_foreign_path() {
+        let env = TestEnv::new("drift");
+        let previous = env.dir.join("old-hooks");
+        let foreign = env.dir.join("my-hooks");
+        save_previous_at(&env.config, &previous).unwrap();
+        env.git.set_global(&foreign).unwrap();
+
+        let err = env.install(InstallMode::KeepExisting).unwrap_err();
+
+        let AppError::HooksPathDrift { current, expected } = err else {
+            panic!("expected drift error, got {err:?}");
+        };
+        assert_same_dir(&current, &foreign);
+        assert_same_dir(&expected, &env.managed);
+        assert_same_dir(&env.git.current_global().unwrap().unwrap(), &foreign);
+        let saved = read_previous_at(&env.config).unwrap().unwrap();
+        assert_same_dir(&saved, &previous);
     }
 }
