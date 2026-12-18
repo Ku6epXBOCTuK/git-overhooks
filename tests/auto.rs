@@ -346,6 +346,22 @@ fn typescript_new_function_and_object_field_leave_logic_unstaged() {
 }
 
 #[test]
+fn duplicate_import_deletion_is_staged() {
+    let root = repo("duplicate-import-delete");
+    let base = "use std::collections::BTreeMap;\nuse std::path::Path;\nuse std::path::Path;\n";
+    let worktree = "use std::collections::BTreeMap;\nuse std::path::Path;\n";
+    write(&root, "src/lib.rs", base);
+    commit_all(&root);
+
+    write(&root, "src/lib.rs", worktree);
+    let output = auto(&root, &[]);
+    assert!(output.contains("1 change(s) staged, 0 skipped"), "{output}");
+    assert_eq!(staged(&root, "src/lib.rs").as_deref(), Some(worktree));
+
+    cleanup(&root);
+}
+
+#[test]
 fn svelte_heuristics_stage_import_and_skip_new_logic() {
     let name = "svelte_heuristics";
     let root = fixture_repo(name);

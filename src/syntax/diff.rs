@@ -1,13 +1,29 @@
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use super::{SourceToken, SyntaxModel, SyntaxNode};
+
+#[derive(Debug, Clone)]
+pub(crate) struct HunkPairs {
+    old_to_new: Vec<Option<usize>>,
+    new_to_old: Vec<Option<usize>>,
+}
+
+impl HunkPairs {
+    pub(crate) fn paired_old(&self, new_index: usize) -> Option<usize> {
+        self.new_to_old.get(new_index).copied().flatten()
+    }
+
+    pub(crate) fn paired_new(&self, old_index: usize) -> Option<usize> {
+        self.old_to_new.get(old_index).copied().flatten()
+    }
+}
 
 #[derive(Debug, Clone)]
 pub(crate) struct SyntaxDiff {
     old: SyntaxModel,
     new: SyntaxModel,
     old_to_new: Vec<Option<usize>>,
-    new_to_old: Vec<Option<usize>>,
 }
 
 impl SyntaxDiff {
@@ -18,7 +34,6 @@ impl SyntaxDiff {
         new: SyntaxModel,
     ) -> Self {
         let mut old_to_new = vec![None; old.nodes().len()];
-        let mut new_to_old = vec![None; new.nodes().len()];
         let old_children = children(old.nodes());
         let new_children = children(new.nodes());
         let old_root = old.nodes().len();
@@ -33,13 +48,11 @@ impl SyntaxDiff {
             &old_children,
             &new_children,
             &mut old_to_new,
-            &mut new_to_old,
         );
         Self {
             old,
             new,
             old_to_new,
-            new_to_old,
         }
     }
 
@@ -51,12 +64,29 @@ impl SyntaxDiff {
         &self.new
     }
 
-    pub(crate) fn paired_old(&self, new_index: usize) -> Option<usize> {
-        self.new_to_old.get(new_index).copied().flatten()
-    }
-
-    pub(crate) fn paired_new(&self, old_index: usize) -> Option<usize> {
-        self.old_to_new.get(old_index).copied().flatten()
+    pub(crate) fn pairs_in(
+        &self,
+        old_affected: impl Fn(&Range<usize>) -> bool,
+        new_affected: impl Fn(&Range<usize>) -> bool,
+    ) -> HunkPairs {
+        let old_nodes = self.old.nodes();
+        let new_nodes = self.new.nodes();
+        let mut old_to_new = vec![None; old_nodes.len()];
+        let mut new_to_old = vec![None; new_nodes.len()];
+        for (old_index, old_node) in old_nodes.iter().enumerate() {
+            let Some(new_index) = self.old_to_new[old_index] else {
+                continue;
+            };
+            if !old_affected(&old_node.span) || !new_affected(&new_nodes[new_index].span) {
+                continue;
+            }
+            old_to_new[old_index] = Some(new_index);
+            new_to_old[new_index] = Some(old_index);
+        }
+        HunkPairs {
+            old_to_new,
+            new_to_old,
+        }
     }
 }
 
@@ -83,14 +113,12 @@ fn align_children(
     old_children: &[Vec<usize>],
     new_children: &[Vec<usize>],
     old_to_new: &mut [Option<usize>],
-    new_to_old: &mut [Option<usize>],
 ) {
     let align = align_node_sequence(old_source, new_source, old, new, old_indices, new_indices);
     for (old_position, new_position) in align {
         let old_index = old_indices[old_position];
         let new_index = new_indices[new_position];
         old_to_new[old_index] = Some(new_index);
-        new_to_old[new_index] = Some(old_index);
         align_children(
             old_source,
             new_source,
@@ -101,7 +129,6 @@ fn align_children(
             old_children,
             new_children,
             old_to_new,
-            new_to_old,
         );
     }
 }

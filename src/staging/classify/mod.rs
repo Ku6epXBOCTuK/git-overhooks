@@ -89,6 +89,42 @@ impl Change {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum HunkSide {
+    Lines(Range<usize>),
+    Boundary(usize),
+}
+
+impl HunkSide {
+    fn affects(&self, span: &Range<usize>) -> bool {
+        match self {
+            Self::Lines(lines) => intersects(span, lines),
+            Self::Boundary(point) => old_span_contains_point(span, *point),
+        }
+    }
+
+    fn covers(&self, span: &Range<usize>) -> bool {
+        match self {
+            Self::Lines(lines) => contained(span, lines),
+            Self::Boundary(_) => false,
+        }
+    }
+
+    fn start(&self) -> usize {
+        match self {
+            Self::Lines(lines) => lines.start,
+            Self::Boundary(point) => *point,
+        }
+    }
+
+    fn range(&self) -> Range<usize> {
+        match self {
+            Self::Lines(lines) => lines.clone(),
+            Self::Boundary(point) => *point..*point,
+        }
+    }
+}
+
 struct LineRanges {
     ranges: Vec<Range<usize>>,
 }
@@ -119,18 +155,18 @@ impl LineRanges {
         }
     }
 
-    fn context(&self, source: &str, start: usize, count: usize) -> Range<usize> {
+    fn side(&self, source: &str, start: usize, count: usize) -> HunkSide {
         if count == 0 {
             let point = self.insertion_point(source.len(), start);
-            return point..point;
+            return HunkSide::Boundary(point);
         }
         let first = start.saturating_sub(1);
         let last = (start + count - 2).min(self.ranges.len().saturating_sub(1));
         let Some(first_range) = self.ranges.get(first) else {
-            return source.len()..source.len();
+            return HunkSide::Boundary(source.len());
         };
         let end = self.end_with_newline(source, last);
-        first_range.start..end
+        HunkSide::Lines(first_range.start..end)
     }
 
     fn end_with_newline(&self, source: &str, line: usize) -> usize {
@@ -282,10 +318,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn context_for_insertion_is_line_start() {
+    fn side_for_insertion_is_boundary_at_line_start() {
         let lines = LineRanges::new("a\nb\n");
-        let point = lines.insertion_point(4, 1);
-        assert_eq!(point, 2);
-        assert_eq!(lines.context("a\nb\n", 1, 0), 2..2);
+        assert_eq!(lines.side("a\nb\n", 1, 0), HunkSide::Boundary(2));
     }
 }

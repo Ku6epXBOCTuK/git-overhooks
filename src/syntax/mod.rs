@@ -7,7 +7,7 @@ mod script;
 
 use std::ops::Range;
 
-pub(crate) use diff::SyntaxDiff;
+pub(crate) use diff::{HunkPairs, SyntaxDiff};
 pub(crate) use language::{Language, SyntaxFamily};
 pub(crate) use lines::{CellKind, FileSyntax, SyntaxLine};
 

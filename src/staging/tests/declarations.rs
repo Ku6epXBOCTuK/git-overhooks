@@ -230,3 +230,59 @@ fn type_and_parameter_additions_are_staged() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn duplicate_import_deletion_is_staged() {
+    let root = repo("duplicate-import-delete");
+    let base = "use std::collections::BTreeMap;\nuse std::path::Path;\nuse std::path::Path;\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "use std::collections::BTreeMap;\nuse std::path::Path;\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+    assert_eq!(stage_all(&root), worktree);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn duplicate_import_addition_is_staged() {
+    let root = repo("duplicate-import-add");
+    let base = "use std::path::Path;\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "use std::path::Path;\nuse std::path::Path;\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+    assert_eq!(stage_all(&root), worktree);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn duplicate_import_deletion_in_middle_is_staged() {
+    let root = repo("duplicate-import-middle");
+    let base = "use std::collections::BTreeMap;\nuse std::path::Path;\nuse std::path::Path;\nuse std::fmt::Debug;\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "use std::collections::BTreeMap;\nuse std::path::Path;\nuse std::fmt::Debug;\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+    assert_eq!(stage_all(&root), worktree);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn duplicate_import_replacement_is_staged() {
+    let root = repo("duplicate-import-replace");
+    let base = "use std::path::Path;\nuse std::path::Path;\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "use std::path::Path;\nuse std::collections::BTreeMap;\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+    assert_eq!(stage_all(&root), worktree);
+    let _ = std::fs::remove_dir_all(&root);
+}

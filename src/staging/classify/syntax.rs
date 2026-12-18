@@ -2,14 +2,14 @@ use std::cmp::Reverse;
 use std::collections::BTreeSet;
 use std::ops::Range;
 
-use crate::syntax::{NodeKind, SyntaxDiff, SyntaxModel, SyntaxNode};
+use crate::syntax::{HunkPairs, NodeKind, SyntaxDiff, SyntaxModel, SyntaxNode};
 
 use super::super::diff::Group;
 use super::insertions::{add_blank_addition, add_blank_removals, line_insertion, middle_insertion};
 use super::rename::rename_changes;
 use super::{
-    Change, ChangeKind, Classification, LineRanges, TextEdit, contained, intersects, line_number,
-    normalize_changes, normalize_edits, old_span_contains_point, overlaps,
+    Change, ChangeKind, Classification, HunkSide, LineRanges, TextEdit, contained, intersects,
+    line_number, normalize_changes, normalize_edits, overlaps,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,30 +20,32 @@ enum DiffKind {
 struct Classifier<'a> {
     group: &'a Group,
     diff: &'a SyntaxDiff,
+    pairs: &'a HunkPairs,
     old_source: &'a str,
     new_source: &'a str,
-    old_context: &'a Range<usize>,
-    new_context: &'a Range<usize>,
+    old_side: &'a HunkSide,
+    new_side: &'a HunkSide,
     new_lines: &'a LineRanges,
 }
 
 impl Classifier<'_> {
     fn maximal_candidates(&self) -> Vec<usize> {
         let new_nodes = self.diff.new_model().nodes();
-        let rejected = rejected_containers(self.diff, self.old_context);
+        let rejected = rejected_containers(self.diff, self.pairs);
         let mut candidates: Vec<usize> = new_nodes
             .iter()
             .enumerate()
             .filter(|(index, node)| {
                 node.kind.is_editable()
-                    && intersects(&node.span, self.new_context)
+                    && self.new_side.affects(&node.span)
                     && !has_rejected_ancestor(*index, new_nodes, &rejected)
                     && accepts(
                         *index,
                         self.diff,
-                        self.old_context,
+                        self.pairs,
                         self.old_source,
                         self.new_source,
+                        self.new_side,
                     )
             })
             .map(|(index, _)| index)
@@ -79,13 +81,7 @@ impl Classifier<'_> {
             } else {
                 DiffKind::Modification
             };
-            match decide_node(
-                new_index,
-                self.diff,
-                self.old_context,
-                self.new_context,
-                diff_kind,
-            ) {
+            match decide_node(new_index, self.diff, self.pairs, self.new_side, diff_kind) {
                 Decision::Replace { old_index } => {
                     let old_node = &old_nodes[old_index];
                     let replacement = self.new_source[new_node.span.clone()].to_string();
@@ -101,15 +97,16 @@ impl Classifier<'_> {
                     });
                 }
                 Decision::InsertDeclaration => {
+                    let new_context = self.new_side.range();
                     let Some(replacement) = line_insertion(
                         self.new_source,
                         self.new_lines,
                         &new_node.span,
-                        self.new_context,
+                        &new_context,
                     ) else {
                         continue;
                     };
-                    let point = self.old_context.start;
+                    let point = self.old_side.start();
                     changes.push(Change {
                         kind,
                         old_span: point..point,
@@ -119,11 +116,13 @@ impl Classifier<'_> {
                     });
                 }
                 Decision::InsertMiddle => {
+                    let old_context = self.old_side.range();
+                    let new_context = self.new_side.range();
                     if let Some((point, replacement)) = middle_insertion(
                         self.old_source,
                         self.new_source,
-                        self.old_context,
-                        self.new_context,
+                        &old_context,
+                        &new_context,
                         &new_node.span,
                     ) {
                         changes.push(Change {
@@ -149,38 +148,45 @@ pub(super) fn classify_parsed_group(
 ) -> Classification {
     let old_lines = LineRanges::new(old_source);
     let new_lines = LineRanges::new(new_source);
-    let old_context = old_lines.context(old_source, group.old_start, group.removed.len());
-    let new_context = new_lines.context(new_source, group.new_start, group.added.len());
+    let old_side = old_lines.side(old_source, group.old_start, group.removed.len());
+    let new_side = new_lines.side(new_source, group.new_start, group.added.len());
+    let pairs = diff.pairs_in(|span| old_side.affects(span), |span| new_side.affects(span));
     let classifier = Classifier {
         group,
         diff,
+        pairs: &pairs,
         old_source,
         new_source,
-        old_context: &old_context,
-        new_context: &new_context,
+        old_side: &old_side,
+        new_side: &new_side,
         new_lines: &new_lines,
     };
     let mut changes = classifier.node_changes(&classifier.maximal_candidates());
 
-    changes.extend(rename_changes(diff, old_source, &old_context, &new_context));
-    add_deletions(&mut changes, old_source, diff, &old_context, &old_lines);
+    if let (HunkSide::Lines(old_range), HunkSide::Lines(new_range)) = (&old_side, &new_side) {
+        changes.extend(rename_changes(diff, old_source, old_range, new_range));
+    }
+    add_deletions(
+        &mut changes,
+        old_source,
+        diff,
+        &pairs,
+        &old_side,
+        &new_side,
+        &old_lines,
+    );
     add_blank_removals(&mut changes, group, old_source, &old_lines);
     add_blank_addition(
         &mut changes,
         group,
         old_source,
         new_source,
-        &old_context,
-        &new_context,
+        &old_side,
+        &new_side,
     );
     let changes = normalize_changes(changes);
     let edits = materialize(
-        &changes,
-        diff,
-        old_source,
-        new_source,
-        &old_context,
-        &new_context,
+        &changes, diff, &pairs, old_source, new_source, &old_side, &new_side,
     );
     Classification { changes, edits }
 }
@@ -188,19 +194,15 @@ pub(super) fn classify_parsed_group(
 fn materialize(
     changes: &[Change],
     diff: &SyntaxDiff,
+    pairs: &HunkPairs,
     old_source: &str,
     new_source: &str,
-    old_context: &Range<usize>,
-    new_context: &Range<usize>,
+    old_side: &HunkSide,
+    new_side: &HunkSide,
 ) -> Vec<TextEdit> {
     let mut edits: Vec<TextEdit> = changes.iter().map(Change::edit).collect();
     edits.extend(lift_edits(
-        changes,
-        diff,
-        old_source,
-        new_source,
-        old_context,
-        new_context,
+        changes, diff, pairs, old_source, new_source, old_side, new_side,
     ));
     normalize_edits(edits)
 }
@@ -208,10 +210,11 @@ fn materialize(
 fn lift_edits(
     changes: &[Change],
     diff: &SyntaxDiff,
+    pairs: &HunkPairs,
     old_source: &str,
     new_source: &str,
-    old_context: &Range<usize>,
-    new_context: &Range<usize>,
+    old_side: &HunkSide,
+    new_side: &HunkSide,
 ) -> Vec<TextEdit> {
     let old_model = diff.old_model();
     let new_model = diff.new_model();
@@ -222,13 +225,13 @@ fn lift_edits(
         if !new_node.kind.is_materialization_unit() {
             continue;
         }
-        let Some(old_index) = diff.paired_old(new_index) else {
+        let Some(old_index) = pairs.paired_old(new_index) else {
             continue;
         };
         let old_node = &old_nodes[old_index];
         if old_node.kind != new_node.kind
-            || !matches_context(&old_node.span, old_context)
-            || !matches_context(&new_node.span, new_context)
+            || !old_side.affects(&old_node.span)
+            || !new_side.affects(&new_node.span)
             || old_node.span.is_empty()
             || new_node.span.is_empty()
         {
@@ -396,18 +399,10 @@ enum Decision {
     InsertMiddle,
 }
 
-fn rejected_containers(diff: &SyntaxDiff, old_context: &Range<usize>) -> BTreeSet<usize> {
-    let old_nodes = diff.old_model().nodes();
+fn rejected_containers(diff: &SyntaxDiff, pairs: &HunkPairs) -> BTreeSet<usize> {
     let mut rejected = BTreeSet::new();
     for (index, node) in diff.new_model().nodes().iter().enumerate() {
-        if !node.kind.is_container() {
-            continue;
-        }
-        let is_new = match diff.paired_old(index) {
-            Some(old_index) => !matches_context(&old_nodes[old_index].span, old_context),
-            None => true,
-        };
-        if is_new {
+        if node.kind.is_container() && pairs.paired_old(index).is_none() {
             rejected.insert(index);
         }
     }
@@ -428,9 +423,10 @@ fn has_rejected_ancestor(index: usize, nodes: &[SyntaxNode], rejected: &BTreeSet
 fn accepts(
     index: usize,
     diff: &SyntaxDiff,
-    old_context: &Range<usize>,
+    pairs: &HunkPairs,
     old_source: &str,
     new_source: &str,
+    new_side: &HunkSide,
 ) -> bool {
     let new_node = &diff.new_model().nodes()[index];
     if new_node.kind == NodeKind::Attribute {
@@ -439,19 +435,12 @@ fn accepts(
             .and_then(|parent| diff.new_model().nodes().get(parent))
             .is_some();
     }
-    let Some(old_index) = diff.paired_old(index) else {
-        return new_node.kind.is_unconditional();
+    let Some(old_index) = pairs.paired_old(index) else {
+        return new_node.kind.is_unconditional() && matches!(new_side, HunkSide::Lines(_));
     };
     let old_node = &diff.old_model().nodes()[old_index];
-    if !matches_context(&old_node.span, old_context) {
-        return false;
-    }
-    if new_node.kind == NodeKind::CallArguments
-        && !anchor_matches(old_node, new_node, old_source, new_source)
-    {
-        return false;
-    }
-    true
+    new_node.kind != NodeKind::CallArguments
+        || anchor_matches(old_node, new_node, old_source, new_source)
 }
 
 fn anchor_matches(
@@ -479,22 +468,19 @@ fn normalized_text(text: &str) -> String {
 fn decide_node(
     new_index: usize,
     diff: &SyntaxDiff,
-    old_context: &Range<usize>,
-    new_context: &Range<usize>,
+    pairs: &HunkPairs,
+    new_side: &HunkSide,
     diff_kind: DiffKind,
 ) -> Decision {
     let new_node = &diff.new_model().nodes()[new_index];
     if matches!(new_node.kind, NodeKind::Declaration | NodeKind::Import)
         && matches!(diff_kind, DiffKind::Insertion)
-        && contained(&new_node.span, new_context)
+        && new_side.covers(&new_node.span)
     {
         return Decision::InsertDeclaration;
     }
-    if let Some(old_index) = diff.paired_old(new_index) {
-        let old_node = &diff.old_model().nodes()[old_index];
-        if matches_context(&old_node.span, old_context) {
-            return Decision::Replace { old_index };
-        }
+    if let Some(old_index) = pairs.paired_old(new_index) {
+        return Decision::Replace { old_index };
     }
     match new_node.kind {
         NodeKind::Declaration | NodeKind::Import => Decision::InsertDeclaration,
@@ -502,29 +488,23 @@ fn decide_node(
     }
 }
 
-fn matches_context(span: &Range<usize>, context: &Range<usize>) -> bool {
-    intersects(span, context)
-        || (context.start == context.end && old_span_contains_point(span, context.start))
-}
-
 fn add_deletions(
     changes: &mut Vec<Change>,
     old_source: &str,
     diff: &SyntaxDiff,
-    old_context: &Range<usize>,
+    pairs: &HunkPairs,
+    old_side: &HunkSide,
+    new_side: &HunkSide,
     old_lines: &LineRanges,
 ) {
-    if old_context.start == old_context.end {
-        return;
-    }
     for (index, old) in diff.old_model().nodes().iter().enumerate() {
         if !matches!(old.kind, NodeKind::Declaration | NodeKind::Import) {
             continue;
         }
-        if diff.paired_new(index).is_some() {
+        if !old_side.covers(&old.span) {
             continue;
         }
-        if !intersects(&old.span, old_context) {
+        if matches!(new_side, HunkSide::Lines(_)) && pairs.paired_new(index).is_some() {
             continue;
         }
         let first_line = old_lines.line_index(old.span.start);

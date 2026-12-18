@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use super::super::diff::Group;
-use super::{Change, ChangeKind, LineRanges, contained, line_number, overlaps};
+use super::{Change, ChangeKind, HunkSide, LineRanges, contained, line_number, overlaps};
 
 pub(super) fn add_blank_removals(
     changes: &mut Vec<Change>,
@@ -39,23 +39,28 @@ pub(super) fn add_blank_addition(
     group: &Group,
     old_source: &str,
     new_source: &str,
-    old_context: &Range<usize>,
-    new_context: &Range<usize>,
+    old_side: &HunkSide,
+    new_side: &HunkSide,
 ) {
     if !group.removed.is_empty() || group.added.len() != 1 || !group.added[0].trim().is_empty() {
         return;
     }
-    let point = old_context.start;
-    let replacement = new_source[new_context.clone()].to_string();
+    let HunkSide::Boundary(point) = old_side else {
+        return;
+    };
+    let HunkSide::Lines(new_lines) = new_side else {
+        return;
+    };
+    let replacement = new_source[new_lines.clone()].to_string();
     if replacement.is_empty() {
         return;
     }
     changes.push(Change {
         kind: ChangeKind::BlankLine,
-        old_span: point..point,
+        old_span: *point..*point,
         new_span: None,
         replacement,
-        old_line: line_number(old_source, point),
+        old_line: line_number(old_source, *point),
     });
 }
 
