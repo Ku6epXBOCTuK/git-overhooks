@@ -433,9 +433,6 @@ fn accepts(
     new_source: &str,
 ) -> bool {
     let new_node = &diff.new_model().nodes()[index];
-    if new_node.kind.is_unconditional() {
-        return true;
-    }
     if new_node.kind == NodeKind::Attribute {
         return new_node
             .parent
@@ -443,7 +440,7 @@ fn accepts(
             .is_some();
     }
     let Some(old_index) = diff.paired_old(index) else {
-        return false;
+        return new_node.kind.is_unconditional();
     };
     let old_node = &diff.old_model().nodes()[old_index];
     if !matches_context(&old_node.span, old_context) {

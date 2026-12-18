@@ -351,6 +351,22 @@ fn blank_line_inside_reformatted_declaration_is_not_staged() {
 }
 
 #[test]
+fn deleted_import_before_kept_import_is_staged_without_duplicate() {
+    let root = repo("deleted-import-before-kept");
+    let base = "use std::collections::BTreeMap;\nuse std::ops::Range;\nuse std::path::Path;\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "use std::collections::BTreeMap;\nuse std::path::Path;\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+    apply_plan(&root);
+    assert_eq!(staged(&root, "a.rs"), worktree);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn new_arrow_function_is_not_staged() {
     let root = repo("new-arrow");
     let base = "const keep = 1;\n";
