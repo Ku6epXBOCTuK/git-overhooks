@@ -25,3 +25,11 @@ pub(super) fn command_check(_args: &CheckArgs, app: &AppPaths) -> Result<(), App
         }),
     }
 }
+
+pub(super) const LONG_ABOUT: &str =
+    "Compare the global core.hooksPath with the installed hooks directory.";
+
+pub(super) const AFTER_LONG_HELP: &str = r"EXIT CODES
+  0  core.hooksPath points to the installed hooks directory
+  1  git failed or the hooks directory is missing
+  2  core.hooksPath is unset or points elsewhere; run `goh install` or `goh install --force`";

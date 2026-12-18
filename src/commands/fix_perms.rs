@@ -49,6 +49,22 @@ pub(crate) fn command_fix_perms(args: &FixPermsArgs, app: &AppPaths) -> Result<(
     Ok(())
 }
 
+pub(super) const LONG_ABOUT: &str = "Recursively add the executable bit to hook scripts on Unix.";
+
+pub(super) const AFTER_LONG_HELP: &str = r"PATHS
+  no PATH:  ~/.config/goh/bin and ~/.config/goh/hooks.d (the scripts goh runs)
+  PATH:     every regular file below PATH, for example .git-overhooks,
+            .husky, .git-hooks or .git/hooks
+
+  Symlinks are not followed. Existing read and write bits are kept.
+
+WINDOWS
+  Executable permissions are not used: goh prints a hint and changes nothing.
+
+EXIT CODE
+  0  permissions are set, or the platform is Windows
+  1  a file could not be accessed";
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;

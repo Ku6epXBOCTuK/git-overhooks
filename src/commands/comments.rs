@@ -45,7 +45,7 @@ impl WriteOptions {
 pub(super) const LONG_ABOUT: &str = "Enforce comment rules: keyword, length, ascii.";
 
 pub(super) fn help() -> String {
-    let extensions = crate::comments::parser::extension_groups()
+    let extensions = crate::comments::syntax::extension_groups()
         .into_iter()
         .map(|(marker, extensions)| format_extension_row(marker, &extensions))
         .collect::<String>();

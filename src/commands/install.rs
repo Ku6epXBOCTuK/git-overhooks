@@ -55,7 +55,7 @@ fn write_config(mode: InstallMode, app: &AppPaths) -> Result<(), AppError> {
     )?;
     write_file(
         &app.dir().join(crate::comments::config::IGNORE_FILE),
-        crate::comments::config::DEFAULT_IGNORE,
+        crate::ignore::DEFAULT_IGNORE,
         "ignore file",
         mode,
     )

@@ -76,3 +76,27 @@ pub(super) fn command_commit(args: &CommitArgs) -> Result<(), AppError> {
     }
     Ok(())
 }
+
+pub(super) const LONG_ABOUT: &str = "Build a conventional header and call git commit.";
+
+pub(super) const AFTER_LONG_HELP: &str = r#"ARGUMENTS
+  TYPE     one of the conventional types listed above
+  MESSAGE  commit subject, one line
+  SCOPE    optional scope, for example parser
+
+OPTIONS
+  --amend     replace the previous commit with this one
+  --no-edit   pass --no-edit to git; MESSAGE is still the commit subject
+
+EXAMPLES
+  goh commit docs "meant"       docs: meant
+  goh commit fix "bug" parser   fix(parser): bug
+  goh commit fix "bug" --amend --no-edit
+
+HOOKS
+  git commit runs the configured hooks, including the ones goh installs.
+  A failing hook aborts the commit and the command returns its exit code.
+
+EXIT CODE
+  0  the commit was created
+  other  git failed or a hook rejected the commit"#;
