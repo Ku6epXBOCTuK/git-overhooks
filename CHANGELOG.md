@@ -2,6 +2,15 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## [v0.9.0](https://github.com/Ku6epXBOCTuK/git-overhooks/compare/957d9199863458aef58fd2a7c816a27c81ab3a2b..v0.9.0) - 2026-12-18
+#### Features
+- (**hooks**) close tracker tasks after commits - ([6705a96](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/6705a96d723f6bcaec779bf3a91be3af6f1b2508)) - Ku6epXBOCTuK
+#### Refactoring
+- (**lints**) enforce shared Rust lint profile - ([957d919](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/957d9199863458aef58fd2a7c816a27c81ab3a2b)) - Ku6epXBOCTuK
+- (**modules**) split oversized files by responsibility - ([de18d23](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/de18d233091f8ceedf0cf34e2e9fc052a4a04cfa)) - Ku6epXBOCTuK
+
+- - -
+
 ## [v0.8.0](https://github.com/Ku6epXBOCTuK/git-overhooks/compare/9119032b7af2c9fa4c918048989e9b02de58ab4a..v0.8.0) - 2026-12-17
 #### Features
 - (**staging**) stage identifier renames in auto - ([a2a0596](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/a2a059627ac0dae21feea50bdb6e3aa0e6fe71a6)) - Ku6epXBOCTuK
