@@ -411,5 +411,7 @@ pub(super) fn parse(source: &str) -> Option<SyntaxModel> {
         &callees,
         &mut tokens,
     );
-    Some(SyntaxModel::new(collector.nodes, tokens))
+    let significant =
+        super::significant_ranges(&tokens, super::lines::rust::comment_ranges(source));
+    Some(SyntaxModel::new(collector.nodes, tokens, significant))
 }

@@ -38,6 +38,7 @@ pub(super) fn rename_changes(
             Some(Change {
                 kind: ChangeKind::Rename,
                 old_span: old_token.span.clone(),
+                new_span: Some(new_token.span.clone()),
                 replacement: new_token.text.clone(),
                 old_line: line_number(old_source, old_token.span.start),
             })

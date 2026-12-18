@@ -8,7 +8,7 @@ use crate::{
 };
 
 use super::{
-    classify::{Change, ChangeKind, classify_group},
+    classify::{ChangeKind, TextEdit, classify_group},
     diff::groups,
     index::{IndexEntry, index_entry, stage_accepted},
     policy::FilePolicy,
@@ -42,7 +42,8 @@ pub(crate) struct StagePlan {
     deleted: usize,
     whole_files: BTreeSet<String>,
     whole_count: usize,
-    accepted: BTreeMap<String, Vec<Change>>,
+    accepted: BTreeMap<String, Vec<TextEdit>>,
+    accepted_count: usize,
     baseline: BTreeMap<String, IndexEntry>,
     outcomes: Vec<ChangeOutcome>,
     skipped: usize,
@@ -53,7 +54,7 @@ impl StagePlan {
         StageSummary {
             deleted: self.deleted,
             whole_files: self.whole_count,
-            accepted: self.accepted.values().map(Vec::len).sum(),
+            accepted: self.accepted_count,
             skipped: self.skipped,
         }
     }
@@ -121,7 +122,8 @@ pub(crate) fn plan(root: &Path) -> Result<StagePlan, AppError> {
         sources.insert(file.clone(), (indexed, worktree, analysis));
     }
 
-    let mut accepted: BTreeMap<String, Vec<Change>> = BTreeMap::new();
+    let mut accepted: BTreeMap<String, Vec<TextEdit>> = BTreeMap::new();
+    let mut accepted_count = 0usize;
     let mut outcomes = Vec::new();
     let mut skipped = 0usize;
     if !hunk_paths.is_empty() {
@@ -133,8 +135,8 @@ pub(crate) fn plan(root: &Path) -> Result<StagePlan, AppError> {
                     format!("no source for {}", group.file),
                 ));
             };
-            let changes = classify_group(&group, old_source, new_source, analysis);
-            if changes.is_empty() {
+            let classification = classify_group(&group, old_source, new_source, analysis);
+            if classification.changes.is_empty() {
                 skipped += 1;
                 outcomes.push(ChangeOutcome {
                     file: group.file.clone(),
@@ -143,17 +145,18 @@ pub(crate) fn plan(root: &Path) -> Result<StagePlan, AppError> {
                 });
                 continue;
             }
-            for change in &changes {
+            for change in &classification.changes {
                 outcomes.push(ChangeOutcome {
                     file: group.file.clone(),
                     line: change.old_line,
                     action: ChangeAction::Staged { kind: change.kind },
                 });
             }
+            accepted_count += classification.changes.len();
             accepted
                 .entry(group.file.clone())
                 .or_default()
-                .extend(changes);
+                .extend(classification.edits);
         }
     }
 
@@ -168,6 +171,7 @@ pub(crate) fn plan(root: &Path) -> Result<StagePlan, AppError> {
         whole_files,
         whole_count,
         accepted,
+        accepted_count,
         baseline,
         outcomes,
         skipped,

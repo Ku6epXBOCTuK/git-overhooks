@@ -52,6 +52,36 @@ pub(super) enum SignatureMode {
     Arrow,
 }
 
+pub(super) fn comment_ranges(
+    source: &str,
+    lines: &[String],
+    cells: &[Vec<CellKind>],
+) -> Vec<std::ops::Range<usize>> {
+    let mut ranges = Vec::new();
+    let mut line_start = 0usize;
+    for (line, line_cells) in lines.iter().zip(cells) {
+        let mut byte = line_start;
+        let mut run_start: Option<usize> = None;
+        for (ch, cell) in line.chars().zip(line_cells) {
+            let is_comment = *cell == CellKind::Comment;
+            if is_comment && run_start.is_none() {
+                run_start = Some(byte);
+            } else if !is_comment && let Some(start) = run_start.take() {
+                ranges.push(start..byte);
+            }
+            byte += ch.len_utf8();
+        }
+        if let Some(start) = run_start {
+            ranges.push(start..byte);
+        }
+        let next = source[line_start..]
+            .find('\n')
+            .map_or(source.len(), |offset| line_start + offset + 1);
+        line_start = next;
+    }
+    ranges
+}
+
 pub(super) fn code_lines(lines: &[String], cells: &[Vec<CellKind>]) -> Vec<String> {
     lines
         .iter()

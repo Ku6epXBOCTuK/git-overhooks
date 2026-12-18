@@ -97,6 +97,7 @@ pub(super) fn classify_fallback_group(
                 changes.push(Change {
                     kind: ChangeKind::Line,
                     old_span: span,
+                    new_span: None,
                     replacement: String::new(),
                     old_line: line,
                 });
@@ -111,6 +112,7 @@ pub(super) fn classify_fallback_group(
                 changes.push(Change {
                     kind: ChangeKind::Line,
                     old_span: range.clone(),
+                    new_span: None,
                     replacement: text,
                     old_line: line,
                 });
@@ -125,6 +127,7 @@ pub(super) fn classify_fallback_group(
                 changes.push(Change {
                     kind: ChangeKind::Line,
                     old_span: point..point,
+                    new_span: None,
                     replacement,
                     old_line: after + 1,
                 });

@@ -266,6 +266,91 @@ fn arrow_parameter_addition_is_staged() {
 }
 
 #[test]
+fn multiline_declaration_reformat_with_argument_change_is_fully_staged() {
+    let root = repo("multiline-declaration-reformat");
+    let base = "fn main() {\n    let config =\n        Config::from_lookup(|name| (name == \"XBOCT_LOG_DB\").then(|| \":memory:\".to_string()))\n            .expect(\"config\");\n}\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "fn main() {\n    let config = Config::from_lookup(DataDir::new(\".\").unwrap(), |_| None).expect(\"config\");\n}\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+
+    apply_plan(&root);
+    assert_eq!(staged(&root, "a.rs"), worktree);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn typescript_multiline_declaration_reformat_is_fully_staged() {
+    let root = repo("ts-multiline-declaration-reformat");
+    let base = "export function run() {\n\tconst config =\n\t\tfromLookup(\"a\", \"b\")\n\t\t\t.expect(\"config\");\n}\n";
+    std::fs::write(root.join("a.ts"), base).unwrap();
+    git(&root, &["add", "a.ts"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "export function run() {\n\tconst config = fromLookup(\"c\", \"d\").expect(\"config\");\n}\n";
+    std::fs::write(root.join("a.ts"), worktree).unwrap();
+
+    apply_plan(&root);
+    assert_eq!(staged(&root, "a.ts"), worktree);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn accepted_reformat_is_staged_next_to_rejected_logic_in_same_hunk() {
+    let root = repo("mixed-hunk-reformat");
+    let base = "fn run() {\n    let x =\n        foo(a)\n            .bar();\n    if a > b {\n        keep();\n    }\n}\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree =
+        "fn run() {\n    let x = foo(b).bar();\n    if a < b {\n        keep();\n    }\n}\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+    let expected =
+        "fn run() {\n    let x = foo(b).bar();\n    if a > b {\n        keep();\n    }\n}\n";
+
+    apply_plan(&root);
+    assert_eq!(staged(&root, "a.rs"), expected);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn changed_comment_inside_reformatted_declaration_is_not_staged() {
+    let root = repo("reformatted-comment");
+    let base = "fn run() {\n    let x =\n        // NOTE: old note\n        foo(a)\n            .bar();\n}\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "fn run() {\n    let x = // NOTE: new note\n        foo(b).bar();\n}\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+    let expected = "fn run() {\n    let x =\n        // NOTE: old note\n        foo(b)\n            .bar();\n}\n";
+
+    apply_plan(&root);
+    assert_eq!(staged(&root, "a.rs"), expected);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn blank_line_inside_reformatted_declaration_is_not_staged() {
+    let root = repo("reformatted-blank-line");
+    let base = "fn run() {\n    let x =\n        foo(a)\n            .bar();\n}\n";
+    std::fs::write(root.join("a.rs"), base).unwrap();
+    git(&root, &["add", "a.rs"]);
+    git(&root, &["commit", "-qm", "base"]);
+    let worktree = "fn run() {\n    let x =\n\n        foo(b)\n            .bar();\n}\n";
+    std::fs::write(root.join("a.rs"), worktree).unwrap();
+    let expected = "fn run() {\n    let x =\n        foo(b)\n            .bar();\n}\n";
+
+    apply_plan(&root);
+    assert_eq!(staged(&root, "a.rs"), expected);
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn new_arrow_function_is_not_staged() {
     let root = repo("new-arrow");
     let base = "const keep = 1;\n";

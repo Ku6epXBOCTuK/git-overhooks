@@ -89,6 +89,10 @@ impl NodeKind {
     pub(crate) fn is_unconditional(self) -> bool {
         matches!(self, Self::Declaration | Self::Import | Self::MemberAccess)
     }
+
+    pub(crate) fn is_materialization_unit(self) -> bool {
+        !matches!(self, Self::Function | Self::Class | Self::MacroBody)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -117,11 +121,20 @@ pub(crate) struct SourceToken {
 pub(crate) struct SyntaxModel {
     nodes: Vec<SyntaxNode>,
     tokens: Vec<SourceToken>,
+    significant: Vec<Range<usize>>,
 }
 
 impl SyntaxModel {
-    pub(crate) fn new(nodes: Vec<SyntaxNode>, tokens: Vec<SourceToken>) -> Self {
-        Self { nodes, tokens }
+    pub(crate) fn new(
+        nodes: Vec<SyntaxNode>,
+        tokens: Vec<SourceToken>,
+        significant: Vec<Range<usize>>,
+    ) -> Self {
+        Self {
+            nodes,
+            tokens,
+            significant,
+        }
     }
 
     pub(crate) fn nodes(&self) -> &[SyntaxNode] {
@@ -131,4 +144,23 @@ impl SyntaxModel {
     pub(crate) fn tokens(&self) -> &[SourceToken] {
         &self.tokens
     }
+
+    pub(crate) fn significant(&self) -> &[Range<usize>] {
+        &self.significant
+    }
+}
+
+pub(crate) fn significant_ranges(
+    tokens: &[SourceToken],
+    comments: Vec<Range<usize>>,
+) -> Vec<Range<usize>> {
+    let mut ranges: Vec<Range<usize>> = tokens
+        .iter()
+        .map(|token| token.span.clone())
+        .chain(comments)
+        .filter(|range| range.start < range.end)
+        .collect();
+    ranges.sort_by_key(|range| (range.start, range.end));
+    ranges.dedup();
+    ranges
 }

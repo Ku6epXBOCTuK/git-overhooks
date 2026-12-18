@@ -299,5 +299,7 @@ pub(super) fn parse(source: &str, file: &str) -> Option<SyntaxModel> {
             text,
         });
     }
-    Some(SyntaxModel::new(collector.nodes, tokens))
+    let significant =
+        super::significant_ranges(&tokens, super::lines::script::comment_ranges(source));
+    Some(SyntaxModel::new(collector.nodes, tokens, significant))
 }

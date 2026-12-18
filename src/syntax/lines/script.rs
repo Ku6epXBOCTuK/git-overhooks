@@ -97,6 +97,12 @@ fn lex_lines(lines: &[String]) -> Vec<Vec<CellKind>> {
     result
 }
 
+pub(in crate::syntax) fn comment_ranges(source: &str) -> Vec<std::ops::Range<usize>> {
+    let lines_text: Vec<String> = source.lines().map(str::to_string).collect();
+    let cells = lex_lines(&lines_text);
+    super::comment_ranges(source, &lines_text, &cells)
+}
+
 fn strip_visibility(mut text: &str) -> &str {
     loop {
         if let Some(rest) = text.strip_prefix("export ") {

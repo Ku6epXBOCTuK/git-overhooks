@@ -187,6 +187,12 @@ fn associate_attributes(lines: &mut [SyntaxLine], code: &[String], refs: &[Optio
     }
 }
 
+pub(in crate::syntax) fn comment_ranges(source: &str) -> Vec<std::ops::Range<usize>> {
+    let lines_text: Vec<String> = source.lines().map(str::to_string).collect();
+    let cells = lex_lines(&lines_text);
+    super::comment_ranges(source, &lines_text, &cells)
+}
+
 pub(crate) fn parse(source: &str) -> FileSyntax {
     let lines_text: Vec<String> = source.lines().map(str::to_string).collect();
     let cells = lex_lines(&lines_text);

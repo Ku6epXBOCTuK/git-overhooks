@@ -4,9 +4,9 @@ use std::process::Command;
 
 use crate::{
     staging::{
-        classify::{Change, ChangeKind, classify_group},
+        classify::{Classification, TextEdit, classify_group},
         diff::{Group, groups},
-        index::{TextEdit, build_content, stage_accepted},
+        index::{build_content, stage_accepted},
         plan::{StagePlan, plan},
         policy::FilePolicy,
     },
@@ -49,15 +49,8 @@ fn replacement(old: &str, new: &str) -> String {
     )
 }
 
-fn stage_changes(old_source: &str, changes: &[Change]) -> String {
-    let edits: Vec<TextEdit> = changes
-        .iter()
-        .map(|change| TextEdit {
-            old_span: change.old_span.clone(),
-            replacement: change.replacement.clone(),
-        })
-        .collect();
-    String::from_utf8(build_content(old_source.as_bytes(), &edits)).unwrap()
+fn stage_changes(old_source: &str, classification: &Classification) -> String {
+    String::from_utf8(build_content(old_source.as_bytes(), &classification.edits)).unwrap()
 }
 
 fn verdict_text(old: &str, new: &str) -> String {

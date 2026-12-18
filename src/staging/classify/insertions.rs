@@ -27,6 +27,7 @@ pub(super) fn add_blank_removals(
         changes.push(Change {
             kind: ChangeKind::BlankLine,
             old_span: span,
+            new_span: None,
             replacement: String::new(),
             old_line: line,
         });
@@ -52,6 +53,7 @@ pub(super) fn add_blank_addition(
     changes.push(Change {
         kind: ChangeKind::BlankLine,
         old_span: point..point,
+        new_span: None,
         replacement,
         old_line: line_number(old_source, point),
     });

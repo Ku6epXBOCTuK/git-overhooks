@@ -63,8 +63,30 @@ impl ChangeKind {
 pub(super) struct Change {
     pub(crate) kind: ChangeKind,
     pub(crate) old_span: Range<usize>,
+    pub(super) new_span: Option<Range<usize>>,
     pub(crate) replacement: String,
     pub(crate) old_line: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TextEdit {
+    pub(crate) old_span: Range<usize>,
+    pub(crate) replacement: String,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Classification {
+    pub(crate) changes: Vec<Change>,
+    pub(crate) edits: Vec<TextEdit>,
+}
+
+impl Change {
+    pub(super) fn edit(&self) -> TextEdit {
+        TextEdit {
+            old_span: self.old_span.clone(),
+            replacement: self.replacement.clone(),
+        }
+    }
 }
 
 struct LineRanges {
@@ -142,23 +164,52 @@ pub(super) fn classify_group(
     old_source: &str,
     new_source: &str,
     analysis: &SourceAnalysis,
-) -> Vec<Change> {
-    let diff = match analysis {
-        SourceAnalysis::Parsed { diff } => diff,
+) -> Classification {
+    let changes = match analysis {
+        SourceAnalysis::Parsed { diff } => {
+            return syntax::classify_parsed_group(group, old_source, new_source, diff);
+        }
         SourceAnalysis::Fallback { old, new } => {
-            return lines::classify_fallback_group(group, old_source, new_source, old, new);
+            lines::classify_fallback_group(group, old_source, new_source, old, new)
         }
         SourceAnalysis::Markup { old, new } => {
-            return lines::classify_fallback_group(
-                group,
-                old_source,
-                new_source,
-                old.file(),
-                new.file(),
-            );
+            lines::classify_fallback_group(group, old_source, new_source, old.file(), new.file())
         }
     };
-    syntax::classify_parsed_group(group, old_source, new_source, diff)
+    let edits = changes.iter().map(Change::edit).collect();
+    Classification { changes, edits }
+}
+
+pub(super) fn normalize_edits(mut edits: Vec<TextEdit>) -> Vec<TextEdit> {
+    edits.sort_by(|left, right| {
+        left.old_span
+            .start
+            .cmp(&right.old_span.start)
+            .then(left.old_span.end.cmp(&right.old_span.end))
+    });
+    let mut result: Vec<TextEdit> = Vec::new();
+    for edit in edits {
+        if edit.old_span.is_empty() && edit.replacement.is_empty() {
+            continue;
+        }
+        if let Some(previous) = result.last_mut()
+            && edit.old_span.start < previous.old_span.end
+        {
+            if previous.old_span.start <= edit.old_span.start
+                && edit.old_span.end <= previous.old_span.end
+            {
+                continue;
+            }
+            if edit.old_span.start <= previous.old_span.start
+                && previous.old_span.end <= edit.old_span.end
+            {
+                *previous = edit;
+            }
+            continue;
+        }
+        result.push(edit);
+    }
+    result
 }
 
 fn normalize_changes(mut changes: Vec<Change>) -> Vec<Change> {

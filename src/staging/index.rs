@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::ops::Range;
 use std::path::Path;
 
 use crate::{
@@ -7,13 +6,7 @@ use crate::{
     git_util::{git, git_error, git_stdin, read_staged_bytes},
 };
 
-use super::classify::Change;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct TextEdit {
-    pub(super) old_span: Range<usize>,
-    pub(super) replacement: String,
-}
+use super::classify::TextEdit;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct IndexEntry {
@@ -59,14 +52,14 @@ pub(super) fn build_content(old: &[u8], edits: &[TextEdit]) -> Vec<u8> {
 
 pub(super) fn stage_accepted(
     root: &Path,
-    accepted: &BTreeMap<String, Vec<Change>>,
+    accepted: &BTreeMap<String, Vec<TextEdit>>,
     baseline: &BTreeMap<String, IndexEntry>,
 ) -> Result<(), AppError> {
     if accepted.is_empty() {
         return Ok(());
     }
 
-    for (file, changes) in accepted {
+    for (file, edits) in accepted {
         let current = index_entry(root, file)?;
         let Some(base) = baseline.get(file) else {
             return Err(git_error(
@@ -80,15 +73,8 @@ pub(super) fn stage_accepted(
                 format!("index entry for {file} changed since plan"),
             ));
         }
-        let edits: Vec<TextEdit> = changes
-            .iter()
-            .map(|change| TextEdit {
-                old_span: change.old_span.clone(),
-                replacement: change.replacement.clone(),
-            })
-            .collect();
         let old = read_staged_bytes(root, file)?;
-        let content = build_content(&old, &edits);
+        let content = build_content(&old, edits);
         let hash = git_stdin(root, &["hash-object", "-w", "--stdin"], &content)?;
         let hash = String::from_utf8_lossy(&hash).trim().to_string();
         git(

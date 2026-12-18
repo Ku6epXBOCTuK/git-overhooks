@@ -44,11 +44,9 @@ fn apply_reports_missing_index_entry() {
     let mut accepted = BTreeMap::new();
     accepted.insert(
         "missing.rs".to_string(),
-        vec![Change {
-            kind: ChangeKind::Declaration,
+        vec![TextEdit {
             old_span: 0..0,
             replacement: String::new(),
-            old_line: 1,
         }],
     );
     let error = stage_accepted(&root, &accepted, &BTreeMap::new()).unwrap_err();
