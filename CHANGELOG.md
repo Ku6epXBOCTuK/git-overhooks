@@ -2,6 +2,14 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## [v0.9.1](https://github.com/Ku6epXBOCTuK/git-overhooks/compare/e605cff049c82c97ffa2429da88a413530c17976..v0.9.1) - 2026-12-18
+#### Bug Fixes
+- (**auto**) scope syntax node pairs to the git hunk - ([2937cb5](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/2937cb533e208d8773f114e4e9988a0f797b1816)) - Ku6epXBOCTuK
+- (**auto**) avoid staging unchanged imports after hunk deletion - ([73703f8](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/73703f815c0462f152b807d94e893fde2913947a)) - Ku6epXBOCTuK
+- (**staging**) stage mechanical edits together with formatting - ([e605cff](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/e605cff049c82c97ffa2429da88a413530c17976)) - Ku6epXBOCTuK
+
+- - -
+
 ## [v0.9.0](https://github.com/Ku6epXBOCTuK/git-overhooks/compare/957d9199863458aef58fd2a7c816a27c81ab3a2b..v0.9.0) - 2026-12-18
 #### Features
 - (**hooks**) close tracker tasks after commits - ([6705a96](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/6705a96d723f6bcaec779bf3a91be3af6f1b2508)) - Ku6epXBOCTuK
