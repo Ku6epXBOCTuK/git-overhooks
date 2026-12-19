@@ -1,4 +1,6 @@
 use std::{
+    ffi::OsStr,
+    fmt::Write as _,
     fs,
     io::{ErrorKind, Read, Write},
     net::{SocketAddr, TcpListener, TcpStream},
@@ -17,6 +19,7 @@ use super::*;
 use crate::{common::AppPaths, error::AppError, hooks::runner, hooks::sources::HookPaths};
 
 const CLOSE_MESSAGE: &str = "feat(tracker): close tasks\n\nCloses GOH-3, GOH-4";
+const TEST_TOKEN: &str = "test-hook-token";
 
 #[derive(Debug, Clone)]
 struct RecordedRequest {
@@ -185,6 +188,16 @@ fn error_response(message: &str) -> String {
     json!({"kind": "validation", "message": message}).to_string()
 }
 
+fn assert_authorized(request: &RecordedRequest, token: &str) {
+    let expected = format!("Bearer {token}");
+    assert_eq!(
+        request.header("authorization"),
+        Some(expected.as_str()),
+        "headers: {:?}",
+        request.headers
+    );
+}
+
 fn git(root: &Path, args: &[&str]) {
     let output = std::process::Command::new("git")
         .args(args)
@@ -237,6 +250,18 @@ impl RepoFixture {
         fs::write(self.root.join(CONFIG_FILE), text).unwrap();
     }
 
+    fn credentials(&self, entries: &[(&str, &str)]) {
+        let mut text = String::from("[tracker.tokens]\n");
+        for (key, token) in entries {
+            writeln!(text, "{key:?} = {token:?}").unwrap();
+        }
+        self.credentials_raw(&text);
+    }
+
+    fn credentials_raw(&self, text: &str) {
+        fs::write(self.app.dir().join(CREDENTIALS_FILE), text).unwrap();
+    }
+
     fn remote(&self, url: &str) {
         git(&self.root, &["remote", "add", "origin", url]);
     }
@@ -262,6 +287,14 @@ impl RepoFixture {
         }
     }
 
+    fn close(&self) -> Result<(), AppError> {
+        run_with_env(&self.root, &self.app, None)
+    }
+
+    fn close_with_env(&self, token: &str) -> Result<(), AppError> {
+        run_with_env(&self.root, &self.app, Some(OsStr::new(token)))
+    }
+
     fn run_post_commit(&self) -> Result<(), AppError> {
         runner::run(&self.hook_paths(), "post-commit", &[], &self.app)
     }
@@ -277,15 +310,17 @@ impl Drop for RepoFixture {
 fn hash_number_refs_are_sent_as_json_numbers() {
     let server = TestServer::start(vec![(200, ok_response(&["GOH-3", "GOH-4"]))]);
     let fixture = RepoFixture::new("hash-numbers");
-    fixture.project_config(&format!("[tracker]\nurl = \"{}\"\n", server.url()));
+    fixture.global_config(&format!("[tracker]\nurl = \"{}\"\n", server.url()));
+    fixture.credentials(&[("github.com/acme/goh", TEST_TOKEN)]);
     fixture.remote("git@github.com:acme/goh.git");
     fixture.commit("fix: close numbers\n\nCloses #3, #4");
 
-    let result = fixture.run_post_commit();
+    let result = fixture.close();
     assert!(result.is_ok(), "{result:?}");
 
     let requests = server.finish();
     assert_eq!(requests.len(), 1, "requests: {requests:?}");
+    assert_authorized(&requests[0], TEST_TOKEN);
     assert_eq!(
         requests[0].json(),
         json!({
@@ -297,15 +332,15 @@ fn hash_number_refs_are_sent_as_json_numbers() {
 }
 
 #[test]
-fn project_tracker_url_overrides_global_url() {
+fn request_sends_authorization_and_client_headers() {
     let server = TestServer::start(vec![(200, ok_response(&["GOH-3", "GOH-4"]))]);
-    let fixture = RepoFixture::new("project-url");
-    fixture.global_config("[tracker]\nurl = \"http://127.0.0.1:1/api/hook\"\n");
-    fixture.project_config(&format!("[tracker]\nurl = \"{}\"\n", server.url()));
+    let fixture = RepoFixture::new("headers");
+    fixture.global_config(&format!("[tracker]\nurl = \"{}\"\n", server.url()));
+    fixture.credentials(&[("github.com/acme/goh", TEST_TOKEN)]);
     fixture.remote("git@github.com:acme/goh.git");
     fixture.commit(CLOSE_MESSAGE);
 
-    let result = fixture.run_post_commit();
+    let result = fixture.close();
     assert!(result.is_ok(), "{result:?}");
 
     let requests = server.finish();
@@ -314,6 +349,7 @@ fn project_tracker_url_overrides_global_url() {
     assert_eq!(request.method, "POST");
     assert_eq!(request.path, "/api/hook");
     assert_eq!(request.header("x-xboct-client"), Some("goh"));
+    assert_authorized(request, TEST_TOKEN);
     assert!(
         request
             .header("content-type")
@@ -332,46 +368,212 @@ fn project_tracker_url_overrides_global_url() {
 }
 
 #[test]
-fn global_url_is_used_when_project_has_no_section() {
-    let server = TestServer::start(vec![(200, ok_response(&["GOH-3", "GOH-4"]))]);
-    let fixture = RepoFixture::new("global-url");
+fn project_tracker_section_is_rejected() {
+    let server = TestServer::start(vec![]);
+    let fixture = RepoFixture::new("project-tracker");
+    fixture.project_config(&format!("[tracker]\nurl = \"{}\"\n", server.url()));
+    fixture.credentials(&[("github.com/acme/goh", TEST_TOKEN)]);
+    fixture.remote("git@github.com:acme/goh.git");
+    fixture.commit(CLOSE_MESSAGE);
+
+    let error = fixture.close().unwrap_err();
+    let message = error.to_string();
+    assert!(message.contains("belong in the user config"), "{message}");
+    assert!(message.contains("remove [tracker]"), "{message}");
+    assert!(server.finish().is_empty());
+}
+
+#[test]
+fn credentials_select_the_token_of_the_repository() {
+    let server = TestServer::start(vec![
+        (200, ok_response(&["GOH-3", "GOH-4"])),
+        (200, ok_response(&["GOH-3", "GOH-4"])),
+    ]);
+    let alpha = RepoFixture::new("per-repo-alpha");
+    alpha.global_config(&format!("[tracker]\nurl = \"{}\"\n", server.url()));
+    alpha.credentials(&[
+        ("github.com/acme/alpha", "token-alpha"),
+        ("git@github.com:acme/beta.git", "token-beta"),
+    ]);
+    alpha.remote("https://github.com/Acme/Alpha.git");
+    alpha.commit(CLOSE_MESSAGE);
+    let result = alpha.close();
+    assert!(result.is_ok(), "{result:?}");
+
+    let beta = RepoFixture::new("per-repo-beta");
+    beta.global_config(&format!("[tracker]\nurl = \"{}\"\n", server.url()));
+    beta.credentials(&[
+        ("github.com/acme/alpha", "token-alpha"),
+        ("git@github.com:acme/beta.git", "token-beta"),
+    ]);
+    beta.remote("git@github.com:acme/beta.git");
+    beta.commit(CLOSE_MESSAGE);
+    let result = beta.close();
+    assert!(result.is_ok(), "{result:?}");
+
+    let requests = server.finish();
+    assert_eq!(requests.len(), 2, "requests: {requests:?}");
+    assert_authorized(&requests[0], "token-alpha");
+    assert_authorized(&requests[1], "token-beta");
+}
+
+#[test]
+fn environment_token_overrides_the_credentials_file() {
+    let server = TestServer::start(vec![
+        (200, ok_response(&["GOH-3", "GOH-4"])),
+        (200, ok_response(&["GOH-3", "GOH-4"])),
+    ]);
+    let fixture = RepoFixture::new("env-override");
+    fixture.global_config(&format!("[tracker]\nurl = \"{}\"\n", server.url()));
+    fixture.credentials(&[("github.com/acme/goh", "file-token")]);
+    fixture.remote("git@github.com:acme/goh.git");
+    fixture.commit(CLOSE_MESSAGE);
+
+    let result = fixture.close_with_env("env-token");
+    assert!(result.is_ok(), "{result:?}");
+
+    let only_env = RepoFixture::new("env-only");
+    only_env.global_config(&format!("[tracker]\nurl = \"{}\"\n", server.url()));
+    only_env.remote("git@github.com:acme/goh.git");
+    only_env.commit(CLOSE_MESSAGE);
+    let result = only_env.close_with_env("env-token");
+    assert!(result.is_ok(), "{result:?}");
+
+    let requests = server.finish();
+    assert_eq!(requests.len(), 2, "requests: {requests:?}");
+    assert_authorized(&requests[0], "env-token");
+    assert_authorized(&requests[1], "env-token");
+}
+
+#[test]
+fn missing_token_reports_setup_without_sending_a_request() {
+    let server = TestServer::start(vec![]);
+    let fixture = RepoFixture::new("missing-token");
     fixture.global_config(&format!("[tracker]\nurl = \"{}\"\n", server.url()));
     fixture.remote("git@github.com:acme/goh.git");
     fixture.commit(CLOSE_MESSAGE);
 
-    let result = fixture.run_post_commit();
-    assert!(result.is_ok(), "{result:?}");
+    let error = fixture.close().unwrap_err();
+    let message = error.to_string();
+    assert!(
+        message.contains("no project hook token for repository github.com/acme/goh"),
+        "{message}"
+    );
+    assert!(message.contains("credentials.toml"), "{message}");
+    assert!(message.contains("XBOCT_LOG_HOOK_TOKEN"), "{message}");
+    assert!(server.finish().is_empty());
+}
+
+#[test]
+fn invalid_environment_token_is_reported_without_its_value() {
+    let server = TestServer::start(vec![]);
+    let fixture = RepoFixture::new("invalid-env");
+    fixture.global_config(&format!("[tracker]\nurl = \"{}\"\n", server.url()));
+    fixture.credentials(&[("github.com/acme/goh", TEST_TOKEN)]);
+    fixture.remote("git@github.com:acme/goh.git");
+    fixture.commit(CLOSE_MESSAGE);
+
+    let error = fixture.close_with_env("invalid env token").unwrap_err();
+    let message = error.to_string();
+    assert!(message.contains("XBOCT_LOG_HOOK_TOKEN"), "{message}");
+    assert!(!message.contains("invalid env token"), "{message}");
+    assert!(server.finish().is_empty());
+}
+
+#[test]
+fn malformed_credentials_do_not_reveal_tokens() {
+    let server = TestServer::start(vec![]);
+    let fixture = RepoFixture::new("malformed-credentials");
+    fixture.global_config(&format!("[tracker]\nurl = \"{}\"\n", server.url()));
+    fixture.credentials_raw("[tracker.tokens]\n\"github.com/acme/goh\" = \"super-secret");
+    fixture.remote("git@github.com:acme/goh.git");
+    fixture.commit(CLOSE_MESSAGE);
+
+    let error = fixture.close().unwrap_err();
+    let message = error.to_string();
+    assert!(message.contains("invalid TOML syntax"), "{message}");
+    assert!(!message.contains("super-secret"), "{message}");
+    assert!(server.finish().is_empty());
+}
+
+#[test]
+fn duplicate_credentials_are_rejected() {
+    let server = TestServer::start(vec![]);
+    let fixture = RepoFixture::new("duplicate-credentials");
+    fixture.global_config(&format!("[tracker]\nurl = \"{}\"\n", server.url()));
+    fixture.credentials_raw(
+        "[tracker.tokens]\n\"github.com/acme/goh\" = \"one-secret\"\n\"git@github.com:acme/goh.git\" = \"two-secret\"\n",
+    );
+    fixture.remote("git@github.com:acme/goh.git");
+    fixture.commit(CLOSE_MESSAGE);
+
+    let error = fixture.close().unwrap_err();
+    let message = error.to_string();
+    assert!(
+        message.contains("duplicate token for repository github.com/acme/goh"),
+        "{message}"
+    );
+    assert!(!message.contains("one-secret"), "{message}");
+    assert!(!message.contains("two-secret"), "{message}");
+    assert!(server.finish().is_empty());
+}
+
+#[test]
+fn server_error_redacts_an_echoed_token() {
+    let token = "echoed-secret";
+    let body = error_response(&format!("invalid token {token}"));
+    let server = TestServer::start(vec![(401, body)]);
+    let fixture = RepoFixture::new("server-redaction");
+    fixture.global_config(&format!("[tracker]\nurl = \"{}\"\n", server.url()));
+    fixture.credentials(&[("github.com/acme/goh", token)]);
+    fixture.remote("git@github.com:acme/goh.git");
+    fixture.commit(CLOSE_MESSAGE);
+
+    let error = fixture.close().unwrap_err();
+    let message = error.to_string();
+    assert!(message.contains("server returned HTTP 401"), "{message}");
+    assert!(message.contains("<redacted>"), "{message}");
+    assert!(!message.contains(token), "{message}");
     assert_eq!(server.finish().len(), 1);
+}
+
+#[test]
+fn debug_of_a_token_does_not_reveal_it() {
+    let token = HookToken::parse("secret-debug-value").unwrap();
+    let rendered = format!("{token:?}");
+    assert!(!rendered.contains("secret-debug-value"), "{rendered}");
 }
 
 #[test]
 fn no_url_or_no_directives_sends_no_request() {
     let server = TestServer::start(vec![]);
-    let fixture = RepoFixture::new("no-request");
-    fixture.project_config(&format!("[tracker]\nurl = \"{}\"\n", server.url()));
-    fixture.remote("git@github.com:acme/goh.git");
-    fixture.commit("chore: mention GOH-3 only");
 
-    let result = fixture.run_post_commit();
+    let no_url = RepoFixture::new("no-url");
+    no_url.remote("git@github.com:acme/goh.git");
+    no_url.commit(CLOSE_MESSAGE);
+    let result = no_url.close();
     assert!(result.is_ok(), "{result:?}");
+
+    let no_directives = RepoFixture::new("no-directives");
+    no_directives.global_config(&format!("[tracker]\nurl = \"{}\"\n", server.url()));
+    no_directives.remote("git@github.com:acme/goh.git");
+    no_directives.commit("chore: mention GOH-3 only");
+    let result = no_directives.close();
+    assert!(result.is_ok(), "{result:?}");
+
     assert!(server.finish().is_empty());
-
-    let fixture = RepoFixture::new("no-url");
-    fixture.remote("git@github.com:acme/goh.git");
-    fixture.commit(CLOSE_MESSAGE);
-    let result = fixture.run_post_commit();
-    assert!(result.is_ok(), "{result:?}");
 }
 
 #[test]
 fn partial_failure_reports_each_failed_task() {
     let server = TestServer::start(vec![(200, partial_failure_response())]);
     let fixture = RepoFixture::new("partial-failure");
-    fixture.project_config(&format!("[tracker]\nurl = \"{}\"\n", server.url()));
+    fixture.global_config(&format!("[tracker]\nurl = \"{}\"\n", server.url()));
+    fixture.credentials(&[("github.com/acme/goh", TEST_TOKEN)]);
     fixture.remote("git@github.com:acme/goh.git");
     fixture.commit(CLOSE_MESSAGE);
 
-    let error = run(&fixture.root, &fixture.app).unwrap_err();
+    let error = fixture.close().unwrap_err();
     let message = error.to_string();
     assert!(message.contains("GOH-3: task GOH-3 not found"), "{message}");
     assert!(!message.contains("GOH-4:"), "{message}");
@@ -383,11 +585,12 @@ fn server_error_reports_status_and_message_and_chain_continues() {
     let body = error_response("task GOH-3 does not belong to project GOH");
     let server = TestServer::start(vec![(400, body.clone()), (400, body)]);
     let fixture = RepoFixture::new("server-error");
-    fixture.project_config(&format!("[tracker]\nurl = \"{}\"\n", server.url()));
+    fixture.global_config(&format!("[tracker]\nurl = \"{}\"\n", server.url()));
+    fixture.credentials(&[("github.com/acme/goh", TEST_TOKEN)]);
     fixture.remote("git@github.com:acme/goh.git");
     fixture.commit(CLOSE_MESSAGE);
 
-    let error = run(&fixture.root, &fixture.app).unwrap_err();
+    let error = fixture.close().unwrap_err();
     let message = error.to_string();
     assert!(message.contains("server returned HTTP 400"), "{message}");
     assert!(
@@ -410,14 +613,17 @@ fn unavailable_tracker_does_not_break_post_commit_chain() {
     drop(listener);
 
     let fixture = RepoFixture::new("unavailable");
-    fixture.project_config(&format!(
+    fixture.global_config(&format!(
         "[tracker]\nurl = \"http://127.0.0.1:{port}/api/hook\"\n"
     ));
+    fixture.credentials(&[("github.com/acme/goh", TEST_TOKEN)]);
     fixture.remote("git@github.com:acme/goh.git");
     fixture.commit(CLOSE_MESSAGE);
 
-    let error = run(&fixture.root, &fixture.app).unwrap_err();
-    assert!(error.to_string().contains("POST failed"), "{error}");
+    let error = fixture.close().unwrap_err();
+    let message = error.to_string();
+    assert!(message.contains("POST failed"), "{error}");
+    assert!(!message.contains(TEST_TOKEN), "{message}");
 
     let marker = fixture.base.join("post-commit-ran");
     fixture.add_post_commit_script("01-after.sh", &marker);
@@ -430,10 +636,10 @@ fn unavailable_tracker_does_not_break_post_commit_chain() {
 fn missing_origin_remote_is_reported() {
     let server = TestServer::start(vec![]);
     let fixture = RepoFixture::new("no-remote");
-    fixture.project_config(&format!("[tracker]\nurl = \"{}\"\n", server.url()));
+    fixture.global_config(&format!("[tracker]\nurl = \"{}\"\n", server.url()));
     fixture.commit(CLOSE_MESSAGE);
 
-    let error = run(&fixture.root, &fixture.app).unwrap_err();
+    let error = fixture.close().unwrap_err();
     assert!(
         error.to_string().contains("remote.origin.url is not set"),
         "{error}"
@@ -442,21 +648,44 @@ fn missing_origin_remote_is_reported() {
 }
 
 #[test]
-fn invalid_tracker_url_is_a_config_error() {
-    let path =
-        std::env::temp_dir().join(format!("goh-tracker-invalid-{}.toml", std::process::id()));
-    fs::write(&path, "[tracker]\nurl = \"ftp://127.0.0.1/hook\"\n").unwrap();
+fn tracker_url_must_be_secure_or_loopback_http() {
+    let dir = std::env::temp_dir().join(format!("goh-tracker-url-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    let global = dir.join("goh.toml");
+    let project = dir.join("missing-repo.toml");
 
-    let error = TrackerConfig::load(Some(&path), None).unwrap_err();
-    assert!(error.to_string().contains("http://"), "{error}");
+    let load = |text: &str| {
+        fs::write(&global, text).unwrap();
+        TrackerConfig::load(&global, &project)
+    };
 
-    fs::write(&path, "[tracker]\nurl = \"127.0.0.1:45882\"\n").unwrap();
-    let error = TrackerConfig::load(Some(&path), None).unwrap_err();
-    assert!(error.to_string().contains("must use http://"), "{error}");
+    let error = load("[tracker]\nurl = \"ftp://127.0.0.1/hook\"\n").unwrap_err();
+    assert!(error.to_string().contains("http:// or https://"), "{error}");
 
-    fs::write(&path, "[tracker]\nurl = \"http://[bad\"\n").unwrap();
-    let error = TrackerConfig::load(Some(&path), None).unwrap_err();
+    let error = load("[tracker]\nurl = \"127.0.0.1:45882\"\n").unwrap_err();
+    assert!(error.to_string().contains("http"), "{error}");
+
+    let error = load("[tracker]\nurl = \"http://[bad\"\n").unwrap_err();
     assert!(error.to_string().contains("not a valid URL"), "{error}");
 
-    let _ = fs::remove_file(&path);
+    let error = load("[tracker]\nurl = \"http://192.168.1.10:45883/api/hook\"\n").unwrap_err();
+    assert!(error.to_string().contains("https://"), "{error}");
+
+    let error = load("[tracker]\nurl = \"http://example.com/api/hook\"\n").unwrap_err();
+    assert!(error.to_string().contains("https://"), "{error}");
+
+    for url in [
+        "http://localhost:45883/api/hook",
+        "http://127.0.0.1:45883/api/hook",
+        "http://[::1]:45883/api/hook",
+        "https://tracker.example/api/hook",
+    ] {
+        load(&format!("[tracker]\nurl = \"{url}\"\n")).unwrap();
+    }
+
+    let error = load("[tracker]\nurl = \"\"\n").unwrap_err();
+    assert!(error.to_string().contains("must not be empty"), "{error}");
+
+    let _ = fs::remove_dir_all(&dir);
 }

@@ -220,13 +220,12 @@ pub(crate) fn help_rows() -> String {
 }
 
 mod config;
-mod keys;
 
 #[cfg(test)]
 mod tests;
 
+pub(crate) use crate::repo_key::{folder_key, normalize_key, path_key, repo_key};
 pub(crate) use config::HooksConfig;
-pub(crate) use keys::{folder_key, normalize_key, path_key, repo_key};
 
 #[cfg(test)]
-use keys::normalize_remote;
+use crate::repo_key::normalize_remote;

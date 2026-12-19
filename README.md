@@ -78,18 +78,41 @@ built from the source code, so it stays in sync with the code.
 
 ## Auto-close tracker tasks
 
-The built-in `tasks` action runs in `post-commit` and sends one POST to the
-xboct-log hook endpoint. Set the endpoint in `~/.config/goh/goh.toml` (or in
-`goh.toml` in a repository, which overrides the global value):
+The built-in `tasks` action runs in `post-commit` and sends one authenticated
+POST to the xboct-log hook endpoint. Set the endpoint in the user config
+`~/.config/goh/goh.toml`:
 
 ```toml
 [tracker]
 url = "http://127.0.0.1:<port>/api/hook"
 ```
 
-Use the port of the running xboct-log instance. Without `url` the action is
-disabled and makes no request. `goh ignore tasks` disables it for a repository.
-No token or secret is read by this action.
+Use the port of the running xboct-log instance. Plain `http://` is accepted only
+for loopback hosts (`localhost`, `127.0.0.0/8`, `::1`); a non-loopback endpoint
+must use `https://`. Tracker settings cannot be set in a repository `goh.toml`;
+a `[tracker]` section there is a configuration error. Without `url` the action
+is disabled and makes no request. `goh ignore tasks` disables it for a
+repository.
+
+Each project has its own hook token. Create it in xboct-log with
+`webhook_tokens_create`, then store it in `~/.config/goh/credentials.toml`
+outside any repository:
+
+```toml
+[tracker.tokens]
+"github.com/acme/demo" = "<project hook token>"
+```
+
+The key is the repository remote normalized to lower-case `host/owner/name`. Use
+the same key format as the xboct-log project `repo`. Keep the file readable only
+by your user (`chmod 600` on Unix). The token value is shown once by the server
+and is stored only as a hash there. Never commit the token or put it in a URL.
+
+`XBOCT_LOG_HOOK_TOKEN` overrides the file token for one invocation; use it for
+CI or during token rotation. A present but invalid environment value is an
+error. The credentials file is read only when a commit actually closes tasks. A
+missing token is reported with the expected normalized repository key and no
+request is sent.
 
 Mark tasks to close in the commit message with a closing word and full task ids
 or `#NUMBER` references to tasks of the project selected by the remote
@@ -104,20 +127,22 @@ Fixes GOH-3, LOG-152 and #5
 ```
 
 `#3` is sent as the task number `3` and the server resolves it inside the
-project found by the repository. A plain number without `#` is ignored.
+project selected by the hook token. A plain number without `#` is ignored.
 
 The action reads the message of HEAD and `remote.origin.url`, then posts
-`remote`, `tasks` and `reason = "fixed"` with the header `x-xboct-client: goh`.
-The xboct-log server finds the project by repository, so goh does not know or
-send a project id. Only tasks mentioned after a closing word are closed; plain
-task ids in the message are ignored. A missing `remote.origin.url` is reported
-as a warning. An invalid `goh.toml` stops hook runs as any other configuration
-error.
+`remote`, `tasks` and `reason = "fixed"` with the headers
+`Authorization: Bearer <token>` and `x-xboct-client: goh`. The xboct-log server
+selects the project by the token and checks that its repository matches
+`remote`, so goh does not send a project id. Only tasks mentioned after a
+closing word are closed; plain task ids in the message are ignored. A missing
+`remote.origin.url` is reported as a warning.
 
 The action does not fail the commit or stop later `post-commit` scripts. A
-partial failure or unavailable tracker prints a warning with the server error or
-connection error. The task list is sent as one batch, so an unknown task or a
-task from another project is rejected for the whole batch by the server.
+missing or invalid token, partial failure or unavailable tracker prints a
+warning; the server error or connection error is shown without the token. When
+the server echoes a token in an error body, goh replaces it before printing. The
+task list is sent as one batch, so an unknown task or a task from another
+project is rejected for the whole batch by the server.
 
 ## Auto staging rules
 

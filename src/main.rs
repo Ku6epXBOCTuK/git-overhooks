@@ -18,6 +18,7 @@ mod hooks;
 mod hooks_path;
 #[cfg(unix)]
 mod permissions;
+mod repo_key;
 mod staging;
 mod syntax;
 mod tracker;
