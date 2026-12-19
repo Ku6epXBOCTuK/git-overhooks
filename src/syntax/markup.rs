@@ -1,4 +1,4 @@
-use super::language::MarkupKind;
+use super::MarkupKind;
 use super::lines::script;
 use super::lines::{CellKind, FileSyntax, Signature, build_lines, code_lines, mark_calls};
 

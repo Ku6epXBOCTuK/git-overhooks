@@ -1,8 +1,6 @@
 use crate::{
-    commands::ascii::{AsciiArgs, command_ascii},
     commands::auto::{AutoArgs, command_auto},
     commands::check::{CheckArgs, command_check},
-    commands::comments::{CommentsArgs, command_comments},
     commands::commit::{CommitArgs, command_commit},
     commands::fix_perms::{FixPermsArgs, command_fix_perms},
     commands::ignore::{IgnoreArgs, UnignoreArgs, command_ignore, command_unignore},
@@ -10,16 +8,14 @@ use crate::{
     commands::install::{InstallArgs, command_install},
     commands::run::{RunArgs, command_run},
     commands::uninstall::{UninstallArgs, command_uninstall},
-    common::AppPaths,
     error::AppError,
 };
 use clap::{Parser, Subcommand};
 use clap_verbosity_flag::Verbosity;
+use goh_core::AppPaths;
 
-mod ascii;
 mod auto;
 mod check;
-mod comments;
 mod commit;
 mod fix_perms;
 mod ignore;
@@ -74,18 +70,6 @@ EXIT CODE
     )]
     InitRepo,
     #[command(
-        about = "Enforce comment rules (keyword, length, ascii)",
-        long_about = comments::LONG_ABOUT,
-        after_long_help = comments::help()
-    )]
-    Comments(CommentsArgs),
-    #[command(
-        about = "Check test names and assert messages are ascii-only",
-        long_about = ascii::LONG_ABOUT,
-        after_long_help = ascii::help()
-    )]
-    Ascii(AsciiArgs),
-    #[command(
         about = "Ignore built-in checks and actions for a repository",
         long_about = ignore::IGNORE_LONG_ABOUT,
         after_long_help = ignore::ignore_help()
@@ -134,8 +118,6 @@ pub(crate) fn run(cli: Cli, app: &AppPaths) -> Result<(), AppError> {
         Commands::Install(args) => command_install(&args, app),
         Commands::Uninstall(args) => command_uninstall(&args, app),
         Commands::InitRepo => command_init_repo(),
-        Commands::Comments(args) => command_comments(&args, app),
-        Commands::Ascii(args) => command_ascii(&args, app),
         Commands::Ignore(args) => command_ignore(&args, app),
         Commands::Unignore(args) => command_unignore(&args, app),
         Commands::Check(args) => command_check(&args, app),

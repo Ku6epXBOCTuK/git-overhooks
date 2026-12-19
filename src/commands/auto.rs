@@ -3,9 +3,9 @@ use tracing::info;
 
 use crate::{
     error::AppError,
-    git_util::RepoPaths,
     staging::{self, ChangeAction},
 };
+use goh_core::git_util::RepoPaths;
 
 #[derive(Args, Debug)]
 pub(super) struct AutoArgs {

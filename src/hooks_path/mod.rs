@@ -2,10 +2,9 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use crate::{
-    common::{AppPaths, BIN_DIR, CONFIG_FILE},
-    error::AppError,
-};
+use goh_core::{AppPaths, CONFIG_FILE};
+
+use crate::{common::BIN_DIR, error::AppError};
 
 mod git;
 mod previous;

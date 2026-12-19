@@ -1,19 +1,21 @@
-[package]
-name = "git-overhooks"
+[workspace]
+members = ["crates/goh-core", "crates/goh-comments", "crates/goh-ascii"]
+resolver = "3"
+
+[workspace.package]
 version = "0.9.1"
 edition = "2024"
 authors = ["Ku6epXBOCTuK <https://github.com/Ku6epXBOCTuK>"]
-description = "Git hooks manager. Use global and local hooks without fear."
 license = "MIT"
 
-[lints.rust]
+[workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "warn"
 missing_debug_implementations = "warn"
 unreachable_pub = "warn"
 rust_2018_idioms = { level = "warn", priority = -1 }
 rust_2024_compatibility = { level = "warn", priority = -1 }
 
-[lints.clippy]
+[workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
 
@@ -48,6 +50,17 @@ wildcard_imports = "warn"
 dbg_macro = "warn"
 todo = "warn"
 
+[package]
+name = "git-overhooks"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "Git hooks manager. Use global and local hooks without fear."
+license.workspace = true
+
+[lints]
+workspace = true
+
 [[bin]]
 name = "goh"
 path = "src/main.rs"
@@ -55,8 +68,10 @@ path = "src/main.rs"
 [dependencies]
 clap = { version = "4.6.0", features = ["cargo", "derive"] }
 clap-verbosity-flag = { version = "3.0.4", default-features = false, features = ["tracing"] }
-dirs = "6.0.0"
 dunce = "1.0.5"
+goh-ascii = { path = "crates/goh-ascii" }
+goh-comments = { path = "crates/goh-comments" }
+goh-core = { path = "crates/goh-core" }
 oxc_allocator = "0.163.0"
 oxc_ast = "0.163.0"
 oxc_ast_visit = "0.163.0"
@@ -68,7 +83,6 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0"
 syn = { version = "3", features = ["full", "parsing", "extra-traits", "visit"] }
 thiserror = "2.0.18"
-toml = "1.1.8"
 toml_edit = "0.25"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["chrono", "env-filter"] }

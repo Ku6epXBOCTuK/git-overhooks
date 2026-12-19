@@ -1,4 +1,4 @@
-# goh — Git OverHooks
+# goh - Git OverHooks
 
 goh runs Git hooks from several sources in a strict order. It works for all
 repositories of the user and does not break existing hooks.
@@ -6,13 +6,15 @@ repositories of the user and does not break existing hooks.
 ## Idea
 
 Git uses one global hook folder set by `core.hooksPath`. goh puts its wrappers
-there. When a hook fires, goh runs scripts in this order: **global → Husky →
-`.git-hooks` → native `.git/hooks`**. A non-zero exit code stops the chain and
+there. When a hook fires, goh runs scripts in this order: **global -> Husky ->
+`.git-hooks` -> native `.git/hooks`**. A non-zero exit code stops the chain and
 returns to Git.
 
-Three built-in checks run in `pre-commit`: formatting, comment rules, and the
-ASCII check for tests. The built-in `tasks` action runs in `post-commit` and
-closes tracker tasks when its endpoint is configured. Command help and source
+Two built-in checks run in `pre-commit`: comment rules (`goh-comments`) and the
+ASCII check for tests (`goh-ascii`). The built-in `tasks` action runs in
+`post-commit` and closes tracker tasks when its endpoint is configured.
+Formatting is not built into goh: add a pre-commit user script for rustfmt,
+biome and a blank-line formatter, then check `git diff`. Command help and source
 code describe their behavior. See the links below.
 
 ## Install
@@ -23,10 +25,11 @@ You need Rust and `just`.
 just install
 ```
 
-The command builds and installs the `goh` binary. It creates the structure in
-`~/.config/goh`, the hook wrappers, and sets
-`git config --global core.hooksPath`. If the path is already in use,
-`goh install` warns you. `goh install --force` saves the old path.
+The command builds and installs the `goh`, `goh-comments` and `goh-ascii`
+binaries. It creates the structure in `~/.config/goh`, the hook wrappers, and
+sets `git config --global core.hooksPath`. The standalone check binaries use the
+same `~/.config/goh/goh.toml` and `.gohignore` files. If the path is already in
+use, `goh install` warns you. `goh install --force` saves the old path.
 `goh uninstall` restores it.
 
 ## Basic use
@@ -41,9 +44,10 @@ goh fix-perms                # add exec bits to hook scripts (Unix)
 goh run pre-commit           # run the hook chain without a commit
 goh commit fix "bug" parser  # create a conventional commit through git
 goh auto                     # stage mechanical changes by syntax tree
-goh comments                 # report comment problems
-goh comments --staged        # check staged files only
-goh ascii                    # check test names and messages for ASCII
+goh-comments                 # report comment problems
+goh-comments --staged        # check staged files only
+goh-comments --write         # rewrite keywords and cut long blocks
+goh-ascii                    # check test names and messages for ASCII
 goh ignore comments          # disable one built-in for the current repository
 goh ignore tasks             # disable tracker task closing in this repository
 goh ignore --list            # show ignore rules
@@ -54,22 +58,23 @@ goh ignore --list            # show ignore rules
 Detailed rules, flags, and the config format are in command help. The help is
 built from the source code, so it stays in sync with the code.
 
-- `goh comments --help`: checked files, comment rules, documentation, ignore
+- `goh-comments --help`: checked files, comment rules, documentation, ignore
   files, config, exit code. Text:
-  [`src/commands/comments_help.txt`](src/commands/comments_help.txt).
-  Implementation: [`src/comments/`](src/comments/). Defaults:
-  [`src/comments/config.rs`](src/comments/config.rs).
-- `goh ascii --help`: what the ASCII check covers. Text:
-  [`src/commands.rs`](src/commands.rs).
+  [`crates/goh-comments/src/comments_help.txt`](crates/goh-comments/src/comments_help.txt).
+  Implementation: [`crates/goh-comments/src/`](crates/goh-comments/src/).
+  Defaults:
+  [`crates/goh-comments/src/comments/config.rs`](crates/goh-comments/src/comments/config.rs).
+- `goh-ascii --help`: what the ASCII check covers. Text:
+  [`crates/goh-ascii/src/lib.rs`](crates/goh-ascii/src/lib.rs).
 - `goh ignore --help` and `goh unignore --help`: repository keys, folders,
-  built-ins. Text: [`src/commands.rs`](src/commands.rs).
+  built-ins. Text: [`src/commands/ignore.rs`](src/commands/ignore.rs).
 - `goh install --help`, `goh uninstall --help`, `goh check --help`: install,
   remove, diagnose.
 - `goh run --help`: manual hook run, arguments, available sources.
 - `goh commit --help`: conventional header, arguments, hooks, exit code.
 - `goh auto --help`: syntax tree staging rules, fallback, exit code.
 - Hook order and the list of built-ins: [`src/hooks.rs`](src/hooks.rs).
-- Tracker task closing: [`src/tracker.rs`](src/tracker.rs).
+- Tracker task closing: [`src/tracker/mod.rs`](src/tracker/mod.rs).
 
 ## Auto-close tracker tasks
 
@@ -144,6 +149,14 @@ expressions are analyzed like ordinary code. Files that do not parse and Svelte,
 HTML and CSS files fall back to line heuristics. Other files, including README
 and ordinary text files, stay unstaged for review.
 
+## Format before commit
+
+goh has no built-in formatter. Add a pre-commit script in
+`~/.config/goh/hooks.d/pre-commit.d/00-format.sh` (or in the repository hook
+folder). It runs before `01-comments.sh` and `02-ascii.sh`, runs rustfmt, biome
+and a blank-line formatter, then checks `git diff` and exits non-zero when
+formatting changed files. The blank-line formatter is tracked in GOH-26.
+
 ## Add your own hook
 
 Put a POSIX script in the folder for the hook, for example
@@ -153,9 +166,9 @@ alphabetical order; number prefixes set the order.
 The sources run in this order: global, working copy, project, Husky,
 `.git-hooks`, native `.git/hooks`.
 
-- Global: `~/.config/goh/hooks.d/<hook>.d/` — every repository.
-- Working copy: `.git/.git-overhooks/<hook>.d/` — this checkout only.
-- Project: `.git-overhooks/<hook>.d/` — commit scripts here to share them.
+- Global: `~/.config/goh/hooks.d/<hook>.d/` - every repository.
+- Working copy: `.git/.git-overhooks/<hook>.d/` - this checkout only.
+- Project: `.git-overhooks/<hook>.d/` - commit scripts here to share them.
 
 Run `goh init-repo` to create the two repository folders. `goh run --help` lists
 all sources with their paths.

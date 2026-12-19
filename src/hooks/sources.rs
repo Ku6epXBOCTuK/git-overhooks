@@ -1,10 +1,10 @@
 use std::path::{Path, PathBuf};
 
 use crate::{
-    common::{AppPaths, GIT_HOOKS, HOOKS_DIR, REPO_HOOKS_DIR, use_dir},
+    common::{GIT_HOOKS, HOOKS_DIR, REPO_HOOKS_DIR, use_dir},
     error::AppError,
-    git_util::RepoPaths,
 };
+use goh_core::{AppPaths, git_util::RepoPaths};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SourceKind {
@@ -242,10 +242,7 @@ mod tests {
     #[test]
     fn init_repo_creates_both_trees_and_can_be_repeated() {
         let fixture = Fixture::new("init");
-        let repo = RepoPaths {
-            root: fixture.base.join("work"),
-            git_dir: fixture.base.join("git"),
-        };
+        let repo = RepoPaths::new(fixture.base.join("work"), fixture.base.join("git"));
 
         init_repo(&repo).unwrap();
         init_repo(&repo).unwrap();

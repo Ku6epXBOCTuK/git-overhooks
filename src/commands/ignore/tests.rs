@@ -15,16 +15,16 @@ fn ignore_adds_an_entry_and_keeps_comments() {
     let path = temp("goh-ignore-write-1");
     fs::write(&path, "[comments]\nmax_lines = 3\n").unwrap();
 
-    ignore_in(&path, "github.com/acme/tool", &[Check::Format.into()]).unwrap();
+    ignore_in(&path, "github.com/acme/tool", &[Check::Ascii.into()]).unwrap();
 
     let text = fs::read_to_string(&path).unwrap();
     assert!(text.contains("[comments]"), "{text}");
     assert!(text.contains("github.com/acme/tool"), "{text}");
-    assert!(text.contains("format"), "{text}");
+    assert!(text.contains("ascii"), "{text}");
 
     let doc = read_doc(&path).unwrap();
     let repos = doc["hooks"]["repos"].as_table().unwrap();
-    assert_eq!(values(&repos["github.com/acme/tool"]), vec!["format"]);
+    assert_eq!(values(&repos["github.com/acme/tool"]), vec!["ascii"]);
 }
 
 #[test]
@@ -40,14 +40,14 @@ fn ignore_without_checks_writes_the_wildcard() {
 #[test]
 fn ignore_merges_with_an_existing_entry() {
     let path = temp("goh-ignore-write-3");
-    ignore_in(&path, "github.com/acme/tool", &[Check::Format.into()]).unwrap();
+    ignore_in(&path, "github.com/acme/tool", &[Check::Ascii.into()]).unwrap();
     ignore_in(&path, "github.com/acme/tool", &[Check::Comments.into()]).unwrap();
 
     let doc = read_doc(&path).unwrap();
     let repos = doc["hooks"]["repos"].as_table().unwrap();
     assert_eq!(
         values(&repos["github.com/acme/tool"]),
-        vec!["format", "comments"]
+        vec!["ascii", "comments"]
     );
 }
 
@@ -57,11 +57,11 @@ fn unignore_removes_one_check_and_keeps_the_rest() {
     ignore_in(
         &path,
         "github.com/acme/tool",
-        &[Check::Format.into(), Check::Comments.into()],
+        &[Check::Ascii.into(), Check::Comments.into()],
     )
     .unwrap();
 
-    let left = unignore_in(&path, "github.com/acme/tool", &[Check::Format.into()]).unwrap();
+    let left = unignore_in(&path, "github.com/acme/tool", &[Check::Ascii.into()]).unwrap();
     assert_eq!(left, vec![Builtin::from(Check::Comments)]);
 
     let doc = read_doc(&path).unwrap();
@@ -87,7 +87,7 @@ fn unignore_specific_check_of_wildcard_is_an_error() {
     let path = temp("goh-ignore-write-9");
     ignore_in(&path, "github.com/acme/tool", &[]).unwrap();
 
-    let err = unignore_in(&path, "github.com/acme/tool", &[Check::Format.into()]).unwrap_err();
+    let err = unignore_in(&path, "github.com/acme/tool", &[Check::Ascii.into()]).unwrap_err();
     assert!(err.to_string().contains("without names"), "{err}");
 
     let doc = read_doc(&path).unwrap();
@@ -117,12 +117,12 @@ fn folder_rule_is_written_and_removed() {
     fs::create_dir_all(&folder).unwrap();
     let key = hooks::folder_key(&folder).unwrap();
 
-    ignore_in(&path, &key, &[Check::Format.into()]).unwrap();
+    ignore_in(&path, &key, &[Check::Ascii.into()]).unwrap();
     let doc = read_doc(&path).unwrap();
     let repos = doc["hooks"]["repos"].as_table().unwrap();
-    assert_eq!(values(repos.get(&key).unwrap()), vec!["format"]);
+    assert_eq!(values(repos.get(&key).unwrap()), vec!["ascii"]);
 
-    unignore_in(&path, &key, &[Check::Format.into()]).unwrap();
+    unignore_in(&path, &key, &[Check::Ascii.into()]).unwrap();
     assert!(read_doc(&path).unwrap().get("hooks").is_none());
 
     let _ = fs::remove_dir_all(&folder);

@@ -361,8 +361,10 @@ version = "0.9.1"
 dependencies = [
  "clap",
  "clap-verbosity-flag",
- "dirs",
  "dunce",
+ "goh-ascii",
+ "goh-comments",
+ "goh-core",
  "libtest-mimic",
  "oxc_allocator",
  "oxc_ast",
@@ -375,11 +377,38 @@ dependencies = [
  "serde_json",
  "syn 3.0.9",
  "thiserror",
- "toml",
  "toml_edit",
  "tracing",
  "tracing-subscriber",
  "ureq",
+]
+
+[[package]]
+name = "goh-ascii"
+version = "0.9.1"
+dependencies = [
+ "clap",
+ "goh-core",
+]
+
+[[package]]
+name = "goh-comments"
+version = "0.9.1"
+dependencies = [
+ "clap",
+ "goh-core",
+ "serde",
+ "toml",
+]
+
+[[package]]
+name = "goh-core"
+version = "0.9.1"
+dependencies = [
+ "dirs",
+ "serde",
+ "thiserror",
+ "toml",
 ]
 
 [[package]]

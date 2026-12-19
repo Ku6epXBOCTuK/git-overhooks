@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use crate::syntax::{Language, SyntaxFamily};
+use crate::syntax::{Language, SyntaxFamily, family};
 
 const WHOLE_FILE_NAMES: &[&str] = &[
     "Cargo.toml",
@@ -59,7 +59,7 @@ impl FilePolicy {
             return Self::WholeFile;
         }
         if let Some(language) = Language::from_path(path)
-            && let Some(family) = language.syntax_family()
+            && let Some(family) = family(language)
         {
             return Self::Source(family);
         }

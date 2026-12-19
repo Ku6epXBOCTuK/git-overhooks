@@ -6,12 +6,11 @@ use std::{
 
 use crate::error::AppError;
 
+pub(crate) use goh_core::AppPaths;
+
 pub(crate) const HOOKS_DIR: &str = "hooks.d";
 pub(crate) const REPO_HOOKS_DIR: &str = ".git-overhooks";
 pub(crate) const BIN_DIR: &str = "bin";
-
-pub(crate) const CONFIG_FILE: &str = "goh.toml";
-pub(crate) const IGNORE_FILE: &str = ".gohignore";
 
 pub(crate) const GIT_HOOKS: &[&str] = &[
     "pre-commit",
@@ -31,21 +30,6 @@ pub(crate) const GIT_HOOKS: &[&str] = &[
     "update",
     "post-receive",
 ];
-
-#[derive(Debug, Clone)]
-pub(crate) struct AppPaths {
-    dir: PathBuf,
-}
-
-impl AppPaths {
-    pub(crate) fn new(dir: PathBuf) -> Self {
-        Self { dir }
-    }
-
-    pub(crate) fn dir(&self) -> &Path {
-        &self.dir
-    }
-}
 
 #[cfg(test)]
 pub(crate) fn test_app(name: &str) -> AppPaths {

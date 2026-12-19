@@ -3,12 +3,9 @@ use std::path::Path;
 use clap::Args;
 use toml_edit::{DocumentMut, Item};
 
-use crate::{
-    common::{AppPaths, CONFIG_FILE},
-    error::AppError,
-    git_util::repo_root,
-    hooks,
-};
+use goh_core::{AppPaths, CONFIG_FILE, git_util::repo_root};
+
+use crate::{error::AppError, hooks};
 
 use self::config::{
     ConfigScope, TargetKind, config_path, ignore_in, names, parse_checks, read_doc, target,
@@ -200,14 +197,14 @@ BUILT-INS
   Include the hook and its reserved script name.
   No names means every built-in for that repository.
   A skipped built-in prints a yellow [goh] <name>: ignored line in the hook.
-  Manual runs (goh comments, goh ascii) are never affected: the ignore
+  Manual runs (goh-comments, goh-ascii) are never affected: the ignore
   only stops the git hook.
 
 EXAMPLES
   goh ignore                              every built-in in the current repository
-  goh ignore format                       only the formatter here
+  goh ignore ascii                        only the ASCII check here
   goh ignore tasks                        only task closing after commits here
-  goh ignore --folder format              every project under this folder
+  goh ignore --folder ascii               every project under this folder
   goh ignore --repo "github.com/acme/*"   a whole owner, from anywhere
   goh unignore comments                   one built-in is back
   goh ignore --list                       show the rules"#,
@@ -220,8 +217,8 @@ pub(super) const UNIGNORE_LONG_ABOUT: &str =
 
 pub(super) const UNIGNORE_HELP: &str = r#"The inverse of goh ignore, with the same keys and built-ins.
   goh unignore                    every built-in is back for the current repository
-  goh unignore format             only the formatter is back
+  goh unignore ascii              only the ASCII check is back
   goh unignore tasks              only task closing after commits is back
-  goh unignore --folder format    every project under this folder again
+  goh unignore --folder ascii     every project under this folder again
   goh unignore --repo "github.com/acme/*"
   goh unignore --project          change the project goh.toml"#;

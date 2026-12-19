@@ -2,41 +2,30 @@ use std::fs;
 
 use crate::{
     commands::{Cli, run},
-    common::AppPaths,
     error::{AppError, Exit},
 };
 use clap::Parser;
+use goh_core::AppPaths;
 use tracing::info;
 use tracing::level_filters::LevelFilter;
 use tracing_subscriber::fmt::time::ChronoLocal;
 
-mod ascii;
-mod check;
 mod commands;
-mod comments;
 mod common;
-mod config;
 mod conventional;
 mod error;
-mod file_set;
-mod format;
-mod git_util;
 mod hooks;
 mod hooks_path;
-mod ignore;
 #[cfg(unix)]
 mod permissions;
 mod staging;
 mod syntax;
 mod tracker;
-mod walk;
 
 fn setup() -> Result<AppPaths, AppError> {
-    let path = dirs::home_dir().ok_or(AppError::HomeNotFound)?;
-    let path = path.join(".config").join("goh");
-    fs::create_dir_all(&path)?;
-
-    Ok(AppPaths::new(path))
+    let path = AppPaths::discover()?;
+    fs::create_dir_all(path.dir())?;
+    Ok(path)
 }
 
 fn main() -> Exit {

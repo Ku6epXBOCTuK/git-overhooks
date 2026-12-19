@@ -3,12 +3,13 @@ use std::{path::Path, time::Duration};
 use serde::{Deserialize, Serialize};
 use tracing::debug;
 
-use crate::{
-    common::{AppPaths, CONFIG_FILE},
-    config::read_file,
-    error::AppError,
+use goh_core::{
+    AppPaths, CONFIG_FILE,
+    config::{Section, read_section},
     git_util,
 };
+
+use crate::error::AppError;
 
 const CLIENT: &str = "goh";
 const CLIENT_HEADER: &str = "x-xboct-client";
@@ -67,8 +68,7 @@ impl TrackerConfig {
         let mut config = Self::default();
 
         for path in [global, project].into_iter().flatten() {
-            if let Some(file) = read_file(path)?
-                && let Some(tracker) = file.tracker
+            if let Some(tracker) = read_section::<TrackerFile>(path, Section::Tracker)?
                 && let Some(url) = tracker.url
             {
                 config.url = Some(url.0);

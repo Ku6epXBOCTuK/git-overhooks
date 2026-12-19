@@ -3,7 +3,11 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use crate::{common::AppPaths, config::read_file, error::AppError};
+use goh_core::{
+    AppPaths, CONFIG_FILE, Error,
+    config::{Section, read_section},
+    ignore::glob_match,
+};
 
 use super::{Builtin, WILDCARD, expected_with_wildcard};
 
@@ -23,13 +27,11 @@ pub(crate) struct HooksConfig {
 }
 
 impl HooksConfig {
-    pub(crate) fn load(global: Option<&Path>, project: Option<&Path>) -> Result<Self, AppError> {
+    pub(crate) fn load(global: Option<&Path>, project: Option<&Path>) -> Result<Self, Error> {
         let mut config = Self::default();
 
         for path in [global, project].into_iter().flatten() {
-            if let Some(file) = read_file(path)?
-                && let Some(hooks) = file.hooks
-            {
+            if let Some(hooks) = read_section::<HooksFile>(path, Section::Hooks)? {
                 config.apply(hooks, path)?;
             }
         }
@@ -37,15 +39,15 @@ impl HooksConfig {
         Ok(config)
     }
 
-    pub(crate) fn load_repo(root: &Path, app: &AppPaths) -> Result<Self, AppError> {
-        let global = app.dir().join(crate::common::CONFIG_FILE);
-        let project = root.join(crate::common::CONFIG_FILE);
+    pub(crate) fn load_repo(root: &Path, app: &AppPaths) -> Result<Self, Error> {
+        let global = app.dir().join(CONFIG_FILE);
+        let project = root.join(CONFIG_FILE);
         Self::load(Some(&global), Some(&project))
     }
 
     /// NOTE: the project file wins over the global one per setting: a project
     /// can bring a check back that the global config disables everywhere.
-    fn apply(&mut self, file: HooksFile, path: &Path) -> Result<(), AppError> {
+    fn apply(&mut self, file: HooksFile, path: &Path) -> Result<(), Error> {
         if let Some(disabled) = file.disabled {
             self.disabled = validate(disabled, "hooks.disabled", path)?;
         }
@@ -66,8 +68,7 @@ impl HooksConfig {
         }
 
         self.repos.iter().any(|(pattern, checks)| {
-            (crate::ignore::glob_match(pattern, repo) || crate::ignore::glob_match(pattern, path))
-                && hits(checks, builtin)
+            (glob_match(pattern, repo) || glob_match(pattern, path)) && hits(checks, builtin)
         })
     }
 }
@@ -78,17 +79,26 @@ fn hits(checks: &[String], builtin: Builtin) -> bool {
         .any(|item| item == WILDCARD || Builtin::parse(item) == Some(builtin))
 }
 
-fn validate(checks: Vec<String>, section: &str, path: &Path) -> Result<Vec<String>, AppError> {
+fn validate(checks: Vec<String>, section: &str, path: &Path) -> Result<Vec<String>, Error> {
     for item in &checks {
-        if item != WILDCARD && Builtin::parse(item).is_none() {
-            return Err(AppError::Config {
-                path: path.display().to_string(),
-                message: format!(
-                    "unknown built-in {item:?} in {section}: expected {}",
-                    expected_with_wildcard()
-                ),
-            });
+        if item == WILDCARD || Builtin::parse(item).is_some() {
+            continue;
         }
+        let message = if item.eq_ignore_ascii_case("format") {
+            format!(
+                "`format` is no longer a built-in in {section}: remove it from the config. \
+                 Pre-commit formatting needs a user script 00-format.sh in pre-commit.d"
+            )
+        } else {
+            format!(
+                "unknown built-in {item:?} in {section}: expected {}",
+                expected_with_wildcard()
+            )
+        };
+        return Err(Error::Config {
+            path: path.display().to_string(),
+            message,
+        });
     }
 
     Ok(checks)

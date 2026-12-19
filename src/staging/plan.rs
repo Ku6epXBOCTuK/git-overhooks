@@ -1,11 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use crate::{
-    error::AppError,
-    git_util::{git_bytes, git_error, git_stdin, git_z, read_staged_bytes},
-    syntax::SourceAnalysis,
-};
+use crate::{error::AppError, syntax::SourceAnalysis};
+use goh_core::git_util::{git_bytes, git_error, git_stdin, git_z, read_staged_bytes};
 
 use super::{
     classify::{ChangeKind, TextEdit, classify_group},
@@ -130,10 +127,7 @@ pub(crate) fn plan(root: &Path) -> Result<StagePlan, AppError> {
         let diff = hunk_diff(root, &hunk_paths)?;
         for group in groups(&diff)? {
             let Some((old_source, new_source, analysis)) = sources.get(&group.file) else {
-                return Err(git_error(
-                    "git diff",
-                    format!("no source for {}", group.file),
-                ));
+                return Err(git_error("git diff", format!("no source for {}", group.file)).into());
             };
             let classification = classify_group(&group, old_source, new_source, analysis);
             if classification.changes.is_empty() {

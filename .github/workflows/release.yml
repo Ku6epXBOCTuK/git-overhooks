@@ -49,23 +49,29 @@ jobs:
 
       - name: Build
         shell: bash
-        run: cargo build --release --locked --target ${{ matrix.target }} --bin goh
+        run: cargo build --release --locked --workspace --bins --target ${{ matrix.target }}
 
       - name: Package (Unix)
         if: runner.os != 'Windows'
         shell: bash
-        run: tar -czf "goh-${{ matrix.target }}.tar.gz" -C "target/${{ matrix.target }}/release" goh
+        run: |
+          for bin in goh goh-comments goh-ascii; do
+            tar -czf "${bin}-${{ matrix.target }}.tar.gz" -C "target/${{ matrix.target }}/release" "$bin"
+          done
 
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
-        run: Compress-Archive -Path "target/${{ matrix.target }}/release/goh.exe" -DestinationPath "goh-${{ matrix.target }}.zip"
+        run: |
+          foreach ($bin in "goh", "goh-comments", "goh-ascii") {
+            Compress-Archive -Path "target/${{ matrix.target }}/release/$bin.exe" -DestinationPath "$bin-${{ matrix.target }}.zip"
+          }
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7
         with:
           name: goh-${{ matrix.target }}
-          path: goh-${{ matrix.target }}.*
+          path: "*-${{ matrix.target }}.*"
           if-no-files-found: error
 
   release:
@@ -89,10 +95,14 @@ jobs:
           if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "cannot resolve a version from '$raw'" }
           $package = (Get-Content package.json -Raw | ConvertFrom-Json).version
           if ($package -ne $version) { throw "package.json has $package, expected $version" }
-          $cargo = [regex]::Match((Get-Content Cargo.toml -Raw), '(?m)^version = "([^"]+)"$').Groups[1].Value
-          if ($cargo -ne $version) { throw "Cargo.toml has $cargo, expected $version" }
-          $lock = [regex]::Match((Get-Content Cargo.lock -Raw), '(?m)name = "git-overhooks"\r?\nversion = "([^"]+)"').Groups[1].Value
-          if ($lock -ne $version) { throw "Cargo.lock has $lock, expected $version" }
+          foreach ($name in "git-overhooks", "goh-core", "goh-comments", "goh-ascii") {
+            $pattern = '(?m)name = "' + $name + '"\r?\nversion = "([^"]+)"'
+            $found = [regex]::Match((Get-Content Cargo.lock -Raw), $pattern).Groups[1].Value
+            if ($found -ne $version) { throw "Cargo.lock $name has $found, expected $version" }
+          }
+          $workspace = [regex]::Match((Get-Content Cargo.toml -Raw), '(?ms)^\[workspace\.package\]\s*(.*?)(?=^\[|\z)').Groups[1].Value
+          $cargo = [regex]::Match($workspace, '(?m)^version = "([^"]+)"$').Groups[1].Value
+          if ($cargo -ne $version) { throw "Cargo.toml workspace.package has $cargo, expected $version" }
           "version=$version" >> $env:GITHUB_OUTPUT
 
       - name: Setup Cocogitto

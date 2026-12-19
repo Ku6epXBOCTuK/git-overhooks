@@ -200,7 +200,7 @@ mod tests {
         let root = fixture.base.join("worktree");
         fs::create_dir_all(&root).unwrap();
         fs::write(
-            root.join(crate::common::CONFIG_FILE),
+            root.join(goh_core::CONFIG_FILE),
             "[hooks]\ndisabled = [\"unknown\"]\n",
         )
         .unwrap();

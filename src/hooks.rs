@@ -1,89 +1,79 @@
 use std::path::Path;
 
-use crate::{common::AppPaths, error::AppError};
+use crate::{
+    common::AppPaths,
+    error::{AppError, FailureCode},
+};
 
 pub(crate) mod runner;
 pub(crate) mod sources;
 
 pub(crate) const WILDCARD: &str = "*";
 
-macro_rules! checks {
-    ($($variant:ident {
-        name: $name:literal,
-        script: $script:literal,
-        hook: $hook:literal,
-        description: $description:literal,
-        run: $run:path,
-    }),+ $(,)?) => {
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-        pub(crate) enum Check {
-            $( $variant ),+
-        }
-
-        impl Check {
-            pub(crate) const COUNT: usize = [$( stringify!($variant) ),+].len();
-            #[cfg(test)]
-            pub(crate) const ALL: [Self; Self::COUNT] = [$( Self::$variant ),+];
-
-            pub(crate) const fn name(self) -> &'static str {
-                match self {
-                    $( Self::$variant => $name ),+
-                }
-            }
-
-            pub(crate) const fn script_name(self) -> &'static str {
-                match self {
-                    $( Self::$variant => $script ),+
-                }
-            }
-
-            pub(crate) const fn hook_name(self) -> &'static str {
-                match self {
-                    $( Self::$variant => $hook ),+
-                }
-            }
-
-            pub(crate) const fn description(self) -> &'static str {
-                match self {
-                    $( Self::$variant => $description ),+
-                }
-            }
-
-            pub(crate) fn run(
-                self,
-                root: &Path,
-                app: &AppPaths,
-            ) -> Result<(), AppError> {
-                match self {
-                    $( Self::$variant => $run(root, app) ),+
-                }
-            }
-        }
-    };
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Check {
+    Comments,
+    Ascii,
 }
 
-checks! {
-    Format {
-        name: "format",
-        script: "00-format.sh",
-        hook: "pre-commit",
-        description: "the formatter",
-        run: crate::format::hook,
-    },
-    Comments {
-        name: "comments",
-        script: "01-comments.sh",
-        hook: "pre-commit",
-        description: "comment rules",
-        run: crate::comments::hook,
-    },
-    Ascii {
-        name: "ascii",
-        script: "02-ascii.sh",
-        hook: "pre-commit",
-        description: "ascii test names and messages",
-        run: crate::ascii::hook,
-    },
+impl Check {
+    pub(crate) const COUNT: usize = 2;
+    #[cfg(test)]
+    pub(crate) const ALL: [Self; Self::COUNT] = [Self::Comments, Self::Ascii];
+
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Comments => goh_comments::NAME,
+            Self::Ascii => goh_ascii::NAME,
+        }
+    }
+
+    pub(crate) const fn script_name(self) -> &'static str {
+        match self {
+            Self::Comments => goh_comments::SCRIPT_NAME,
+            Self::Ascii => goh_ascii::SCRIPT_NAME,
+        }
+    }
+
+    pub(crate) const fn hook_name(self) -> &'static str {
+        match self {
+            Self::Comments => goh_comments::HOOK_NAME,
+            Self::Ascii => goh_ascii::HOOK_NAME,
+        }
+    }
+
+    pub(crate) const fn description(self) -> &'static str {
+        match self {
+            Self::Comments => goh_comments::DESCRIPTION,
+            Self::Ascii => goh_ascii::DESCRIPTION,
+        }
+    }
+
+    fn run(self, root: &Path, app: &AppPaths) -> Result<(), AppError> {
+        match self {
+            Self::Comments => {
+                let selection =
+                    goh_core::file_set::collect(root, goh_core::file_set::Mode::Staged, app)?;
+                let report =
+                    goh_comments::check(root, &selection, goh_comments::Remove::Keep, app)?;
+                goh_comments::print_report(&report);
+                if report.failed() {
+                    return Err(AppError::HookFailed(FailureCode::GENERIC));
+                }
+            }
+            Self::Ascii => {
+                let selection =
+                    goh_core::file_set::collect(root, goh_core::file_set::Mode::Staged, app)?;
+                let report = goh_ascii::scan(root, &selection)?;
+                goh_ascii::print_report(&report);
+                if report.failed() {
+                    return Err(AppError::HookFailed(FailureCode::GENERIC));
+                }
+            }
+        }
+
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,7 +125,6 @@ pub(crate) enum Builtin {
 
 impl Builtin {
     pub(crate) const ALL: [Self; Check::COUNT + Action::COUNT] = [
-        Self::Check(Check::Format),
         Self::Check(Check::Comments),
         Self::Check(Check::Ascii),
         Self::Action(Action::Tasks),
@@ -236,7 +225,7 @@ mod keys;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use config::{HooksConfig, HooksFile};
+pub(crate) use config::HooksConfig;
 pub(crate) use keys::{folder_key, normalize_key, path_key, repo_key};
 
 #[cfg(test)]

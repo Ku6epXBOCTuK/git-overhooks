@@ -1,10 +1,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use crate::{
-    error::AppError,
-    git_util::{git, git_error, git_stdin, read_staged_bytes},
-};
+use crate::error::AppError;
+use goh_core::git_util::{git, git_error, git_stdin, read_staged_bytes};
 
 use super::classify::TextEdit;
 
@@ -18,7 +16,7 @@ pub(super) fn index_entry(root: &Path, file: &str) -> Result<IndexEntry, AppErro
     let args = ["ls-files", "--stage", "--", file];
     let staged = git(root, &args)?;
     let Some(line) = staged.first() else {
-        return Err(git_error("git ls-files --stage", "no index entry"));
+        return Err(git_error("git ls-files --stage", "no index entry").into());
     };
     let mut parts = line.split(' ');
     let mode = parts
@@ -65,13 +63,15 @@ pub(super) fn stage_accepted(
             return Err(git_error(
                 "git ls-files --stage",
                 format!("missing planned index entry for {file}"),
-            ));
+            )
+            .into());
         };
         if current != *base {
             return Err(git_error(
                 "git ls-files --stage",
                 format!("index entry for {file} changed since plan"),
-            ));
+            )
+            .into());
         }
         let old = read_staged_bytes(root, file)?;
         let content = build_content(&old, edits);

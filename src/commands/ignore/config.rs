@@ -2,10 +2,10 @@ use std::path::{Path, PathBuf};
 
 use toml_edit::{Array, DocumentMut, Item, Table, Value};
 
+use goh_core::{AppPaths, CONFIG_FILE, git_util::repo_root};
+
 use crate::{
-    common::{AppPaths, CONFIG_FILE},
     error::AppError,
-    git_util::repo_root,
     hooks::{self, Builtin, WILDCARD},
 };
 

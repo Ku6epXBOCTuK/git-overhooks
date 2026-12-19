@@ -5,7 +5,7 @@ fn write(dir: &str, text: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(dir);
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
-    let path = dir.join(crate::common::CONFIG_FILE);
+    let path = dir.join(goh_core::CONFIG_FILE);
     fs::write(&path, text).unwrap();
     path
 }
@@ -54,9 +54,10 @@ fn repo_key_falls_back_to_path() {
 fn builtin_names_round_trip() {
     assert_eq!(Builtin::parse("ascii"), Some(Builtin::Check(Check::Ascii)));
     assert_eq!(
-        Builtin::parse("Format"),
-        Some(Builtin::Check(Check::Format))
+        Builtin::parse("Comments"),
+        Some(Builtin::Check(Check::Comments))
     );
+    assert_eq!(Builtin::parse("format"), None);
     assert_eq!(
         Builtin::parse("tasks"),
         Some(Builtin::Action(Action::Tasks))
@@ -67,9 +68,14 @@ fn builtin_names_round_trip() {
         Some(Builtin::Check(Check::Comments))
     );
     assert_eq!(
+        Builtin::from_script("02-ascii.sh"),
+        Some(Builtin::Check(Check::Ascii))
+    );
+    assert_eq!(
         Builtin::from_script("03-tasks.sh"),
         Some(Builtin::Action(Action::Tasks))
     );
+    assert_eq!(Builtin::from_script("00-format.sh"), None);
     assert_eq!(Builtin::from_script("publish.sh"), None);
 }
 
@@ -90,9 +96,10 @@ fn builtin_names_cover_every_check_and_action() {
         );
     }
     let names: Vec<&str> = Builtin::ALL.into_iter().map(Builtin::name).collect();
-    for name in ["format", "comments", "ascii", "tasks"] {
+    for name in ["comments", "ascii", "tasks"] {
         assert!(names.contains(&name), "{name}");
     }
+    assert!(!names.contains(&"format"));
 }
 
 #[test]
@@ -139,15 +146,11 @@ fn table_order_matches_script_order() {
 fn repo_glob_disables_matching_check() {
     let path = write(
         "goh-hooks-test-1",
-        "[hooks.repos]\n\"github.com/acme/*\" = [\"format\"]\n",
+        "[hooks.repos]\n\"github.com/acme/*\" = [\"ascii\"]\n",
     );
     let config = HooksConfig::load(Some(&path), None).unwrap();
 
-    assert!(config.is_disabled(
-        "github.com/acme/tool",
-        "C:/repos/tool",
-        Check::Format.into()
-    ));
+    assert!(config.is_disabled("github.com/acme/tool", "C:/repos/tool", Check::Ascii.into()));
     assert!(!config.is_disabled(
         "github.com/acme/tool",
         "C:/repos/tool",
@@ -156,7 +159,7 @@ fn repo_glob_disables_matching_check() {
     assert!(!config.is_disabled(
         "github.com/other/tool",
         "C:/repos/tool",
-        Check::Format.into()
+        Check::Ascii.into()
     ));
 }
 
@@ -175,22 +178,18 @@ fn wildcard_disables_every_builtin() {
 
 #[test]
 fn project_file_overrides_global_disabled() {
-    let global = write("goh-hooks-test-3", "[hooks]\ndisabled = [\"format\"]\n");
+    let global = write("goh-hooks-test-3", "[hooks]\ndisabled = [\"ascii\"]\n");
     let project = write("goh-hooks-test-4", "[hooks]\ndisabled = []\n");
     let config = HooksConfig::load(Some(&global), Some(&project)).unwrap();
 
-    assert!(!config.is_disabled(
-        "github.com/acme/tool",
-        "C:/repos/tool",
-        Check::Format.into()
-    ));
+    assert!(!config.is_disabled("github.com/acme/tool", "C:/repos/tool", Check::Ascii.into()));
 }
 
 #[test]
 fn project_repos_add_to_global_ones() {
     let global = write(
         "goh-hooks-test-5",
-        "[hooks.repos]\n\"github.com/acme/*\" = [\"format\"]\n",
+        "[hooks.repos]\n\"github.com/acme/*\" = [\"ascii\"]\n",
     );
     let project = write(
         "goh-hooks-test-6",
@@ -198,11 +197,7 @@ fn project_repos_add_to_global_ones() {
     );
     let config = HooksConfig::load(Some(&global), Some(&project)).unwrap();
 
-    assert!(config.is_disabled(
-        "github.com/acme/tool",
-        "C:/repos/tool",
-        Check::Format.into()
-    ));
+    assert!(config.is_disabled("github.com/acme/tool", "C:/repos/tool", Check::Ascii.into()));
     assert!(config.is_disabled(
         "github.com/other/tool",
         "C:/repos/tool",
@@ -219,6 +214,18 @@ fn unknown_check_is_an_error() {
 }
 
 #[test]
+fn format_is_no_longer_a_builtin() {
+    let path = write(
+        "goh-hooks-test-format",
+        "[hooks]\ndisabled = [\"format\"]\n",
+    );
+    let err = HooksConfig::load(Some(&path), None).unwrap_err();
+    let text = err.to_string();
+    assert!(text.contains("no longer a built-in"), "{text}");
+    assert!(text.contains("00-format.sh"), "{text}");
+}
+
+#[test]
 fn path_key_normalizes_separators() {
     let key = normalize_key("C:\\repos\\tool\\");
     assert!(!key.contains('\\'), "{key}");
@@ -229,19 +236,19 @@ fn path_key_normalizes_separators() {
 fn folder_rule_matches_a_repo_with_a_remote() {
     let path = write(
         "goh-hooks-test-8",
-        "[hooks.repos]\n\"C:/work/*\" = [\"format\"]\n",
+        "[hooks.repos]\n\"C:/work/*\" = [\"ascii\"]\n",
     );
     let config = HooksConfig::load(Some(&path), None).unwrap();
 
     assert!(config.is_disabled(
         "github.com/acme/tool",
         "C:/work/group/tool",
-        Check::Format.into()
+        Check::Ascii.into()
     ));
     assert!(!config.is_disabled(
         "github.com/acme/tool",
         "C:/workshop/tool",
-        Check::Format.into()
+        Check::Ascii.into()
     ));
     assert!(!config.is_disabled(
         "github.com/acme/tool",

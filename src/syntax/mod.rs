@@ -1,5 +1,4 @@
 mod diff;
-mod language;
 mod lines;
 mod markup;
 mod rust;
@@ -8,8 +7,33 @@ mod script;
 use std::ops::Range;
 
 pub(crate) use diff::{HunkPairs, SyntaxDiff};
-pub(crate) use language::{Language, SyntaxFamily};
+pub(crate) use goh_core::Language;
 pub(crate) use lines::{CellKind, FileSyntax, SyntaxLine};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MarkupKind {
+    Component,
+    Document,
+    Styles,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SyntaxFamily {
+    Rust,
+    Script,
+    Markup(MarkupKind),
+}
+
+pub(crate) fn family(language: Language) -> Option<SyntaxFamily> {
+    match language {
+        Language::Rust => Some(SyntaxFamily::Rust),
+        Language::JsTs => Some(SyntaxFamily::Script),
+        Language::ComponentScript => Some(SyntaxFamily::Markup(MarkupKind::Component)),
+        Language::Markup => Some(SyntaxFamily::Markup(MarkupKind::Document)),
+        Language::Css => Some(SyntaxFamily::Markup(MarkupKind::Styles)),
+        _ => None,
+    }
+}
 
 #[derive(Debug, Clone)]
 pub(crate) enum SourceAnalysis {

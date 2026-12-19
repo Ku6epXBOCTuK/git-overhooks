@@ -1,6 +1,7 @@
 use std::path::Path;
 
-use crate::{error::AppError, git_util};
+use crate::error::AppError;
+use goh_core::git_util;
 
 use super::WILDCARD;
 

@@ -6,6 +6,12 @@ use std::{
 use toml_edit::{DocumentMut, Item, Table, value};
 
 use crate::error::AppError;
+use goh_core::{
+    Error,
+    config::{Section, read_section},
+};
+
+use super::HooksPathFile;
 
 fn read_document(path: &Path) -> Result<Option<DocumentMut>, AppError> {
     let text = match fs::read_to_string(path) {
@@ -31,13 +37,8 @@ pub(super) fn save_previous_at(config: &Path, path: &Path) -> Result<(), AppErro
     Ok(())
 }
 
-pub(super) fn read_previous_at(config: &Path) -> Result<Option<PathBuf>, AppError> {
-    let Some(file) = crate::config::read_file(config)? else {
-        return Ok(None);
-    };
-
-    let Some(previous) = file
-        .hooks_path
+pub(super) fn read_previous_at(config: &Path) -> Result<Option<PathBuf>, Error> {
+    let Some(previous) = read_section::<HooksPathFile>(config, Section::HooksPath)?
         .and_then(|section| section.previous)
         .filter(|previous| !previous.trim().is_empty())
     else {

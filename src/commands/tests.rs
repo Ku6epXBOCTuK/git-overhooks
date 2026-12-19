@@ -1,96 +1,7 @@
 use super::*;
+use crate::hooks::Builtin;
 use crate::hooks::sources;
-use crate::hooks::{Builtin, Check};
 use clap::CommandFactory;
-
-fn comments_help() -> String {
-    let mut command = Cli::command();
-    command
-        .find_subcommand_mut("comments")
-        .unwrap()
-        .render_long_help()
-        .to_string()
-}
-
-fn ascii_help() -> String {
-    let mut command = Cli::command();
-    command
-        .find_subcommand_mut("ascii")
-        .unwrap()
-        .render_long_help()
-        .to_string()
-}
-
-#[test]
-fn comments_rejects_staged_write() {
-    let cli = Cli::try_parse_from(["goh", "comments", "--staged", "--write"]).unwrap();
-    let err = run(cli, &crate::common::test_app("commands")).unwrap_err();
-    assert!(err.to_string().contains("--staged"), "{err}");
-}
-
-#[test]
-fn help_lists_every_checked_extension() {
-    let comments = comments_help();
-    let comment_tokens: Vec<&str> = comments.split_whitespace().collect();
-    for (_, extension) in crate::syntax::Language::extensions() {
-        assert!(
-            comment_tokens.contains(&extension),
-            "comments help does not mention .{extension}"
-        );
-    }
-
-    let ascii = ascii_help();
-    let ascii_tokens: Vec<&str> = ascii.split_whitespace().collect();
-    for extension in crate::ascii::js_ts_extensions()
-        .into_iter()
-        .chain(crate::ascii::rust_extensions())
-    {
-        assert!(
-            ascii_tokens.contains(&extension),
-            "ascii help does not mention .{extension}"
-        );
-    }
-}
-
-#[test]
-fn help_mentions_every_config_key() {
-    let value: toml::Value = toml::from_str(crate::comments::config::DEFAULT_CONFIG).unwrap();
-    let keys = value["comments"].as_table().unwrap();
-    let help = comments_help();
-
-    for key in keys.keys() {
-        assert!(help.contains(key), "help does not mention [{key}]");
-    }
-}
-
-#[test]
-fn help_explains_plain_doc_paths() {
-    let help = comments_help();
-    let section = help
-        .split("COMMENTS")
-        .nth(1)
-        .unwrap()
-        .split("RULES")
-        .next()
-        .unwrap();
-    assert!(section.contains("doc_paths"), "{section}");
-    assert!(section.contains("declaration"), "{section}");
-}
-
-#[test]
-fn help_explains_directives() {
-    let help = comments_help();
-    let section = help
-        .split("COMMENTS")
-        .nth(1)
-        .unwrap()
-        .split("RULES")
-        .next()
-        .unwrap();
-    assert!(section.contains("@vitest-environment"), "{section}");
-    assert!(section.contains("ignores case"), "{section}");
-    assert!(help.contains("default []"), "{help}");
-}
 
 #[test]
 fn check_help_explains_the_force_hint() {
@@ -117,19 +28,12 @@ fn help_names_come_from_the_builtin_table() {
     for builtin in Builtin::ALL {
         assert!(ignore.contains(builtin.name()), "{ignore}");
     }
-
-    let ascii = command
-        .find_subcommand_mut("ascii")
-        .unwrap()
-        .render_long_help()
-        .to_string();
-    assert!(ascii.contains(Check::Ascii.script_name()), "{ascii}");
-
-    let comments = comments_help();
-    assert!(
-        comments.contains(Check::Comments.script_name()),
-        "{comments}"
-    );
+    for removed in ["comments", "ascii"] {
+        assert!(
+            Cli::command().find_subcommand(removed).is_none(),
+            "{removed} subcommand must stay removed"
+        );
+    }
 }
 
 #[test]

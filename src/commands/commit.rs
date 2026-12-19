@@ -3,8 +3,8 @@ use clap::{Args, ValueEnum};
 use crate::{
     conventional,
     error::{AppError, FailureCode},
-    git_util::{RepoPaths, git_status},
 };
+use goh_core::git_util::{RepoPaths, git_status};
 
 #[derive(ValueEnum, Clone, Copy, Debug)]
 pub(super) enum CommitType {

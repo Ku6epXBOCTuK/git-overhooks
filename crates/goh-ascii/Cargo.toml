@@ -1,0 +1,18 @@
+[package]
+name = "goh-ascii"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "ASCII test name and message check for goh."
+license.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "goh-ascii"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4.6.0", features = ["derive"] }
+goh-core = { path = "../goh-core" }

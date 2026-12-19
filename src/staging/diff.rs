@@ -1,4 +1,5 @@
-use crate::{error::AppError, git_util::git_error};
+use crate::error::AppError;
+use goh_core::git_util::git_error;
 
 #[derive(Debug, Clone)]
 pub(crate) struct Group {

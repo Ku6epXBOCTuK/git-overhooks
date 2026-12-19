@@ -15,20 +15,14 @@ pub(crate) enum AppError {
         source: std::io::Error,
     },
 
+    #[error(transparent)]
+    Core(#[from] goh_core::Error),
+
     #[error("Unknown error: {0}")]
     Unknown(String),
 
     #[error("{0}")]
     InvalidArgument(String),
-
-    #[error("Home directory not found")]
-    HomeNotFound,
-
-    #[error("git {command} failed: {detail}")]
-    GitFailed { command: String, detail: String },
-
-    #[error("Not inside a git repository")]
-    NotAGitRepository,
 
     #[error("Git config error: {detail}")]
     GitConfig { detail: String },
@@ -115,11 +109,14 @@ impl AppError {
             Self::HooksPathMissing | Self::HooksPathDrift { .. } => {
                 ExitCode::from(AppExitCode::HooksPathDrift)
             }
-            Self::GitFailed { .. }
-            | Self::GitConfig { .. }
-            | Self::ShNotFound
-            | Self::NotAGitRepository => ExitCode::from(AppExitCode::GitError),
-            Self::HomeNotFound => ExitCode::from(AppExitCode::HomeNotFound),
+            Self::GitConfig { .. } | Self::ShNotFound => ExitCode::from(AppExitCode::GitError),
+            Self::Core(err) => match err {
+                goh_core::Error::HomeNotFound => ExitCode::from(AppExitCode::HomeNotFound),
+                goh_core::Error::GitFailed { .. } | goh_core::Error::NotAGitRepository => {
+                    ExitCode::from(AppExitCode::GitError)
+                }
+                _ => ExitCode::from(AppExitCode::UnknownError),
+            },
             Self::Io(_)
             | Self::Access { .. }
             | Self::Unknown(_)
