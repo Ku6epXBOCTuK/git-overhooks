@@ -1,0 +1,16 @@
+[[package]]
+name = "xboct-log-server"
+version = "0.25.1"
+dependencies = [
+ "xboct-log-core",
+ "xboct-log-identity",
+ "xboct-log-ops",
+]
+
+[[package]]
+name = "xboct-log-identity"
+version = "0.25.1"
+dependencies = [
+ "schemars",
+ "serde",
+]

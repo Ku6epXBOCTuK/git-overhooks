@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/cli",
+    "crates/core",
+    "crates/identity",
+    "crates/ops",
+    "crates/server",
+]
+
+[workspace.dependencies]
+xboct-log-core = { path = "crates/core" }
+xboct-log-identity = { path = "crates/identity" }
+xboct-log-ops = { path = "crates/ops" }
+xboct-log-server = { path = "crates/server" }

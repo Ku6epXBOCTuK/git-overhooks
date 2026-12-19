@@ -73,3 +73,11 @@ toml_edit = "0.25"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["chrono", "env-filter"] }
 ureq = { version = "3.6.0", default-features = false, features = ["json"] }
+
+[dev-dependencies]
+libtest-mimic = "0.8.2"
+
+[[test]]
+name = "auto"
+path = "tests/auto.rs"
+harness = false
