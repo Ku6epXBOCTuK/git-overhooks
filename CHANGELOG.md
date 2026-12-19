@@ -2,6 +2,14 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## [v0.10.0](https://github.com/Ku6epXBOCTuK/git-overhooks/compare/f601d7ceb1ab85b86c1c56685e74a5b1d8d9d53f..v0.10.0) - 2026-12-19
+#### Features
+- (**hook**) authenticate task closing with project hook token - ([41b49a6](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/41b49a600811447c371f400e30e658d74e06f12d)) - Ku6epXBOCTuK
+#### Refactoring
+- split goh into core and standalone check crates - ([ce94514](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/ce945143654b92e7132e2c45d1fdaee1b1ee4397)) - Ku6epXBOCTuK
+
+- - -
+
 ## [v0.9.1](https://github.com/Ku6epXBOCTuK/git-overhooks/compare/e605cff049c82c97ffa2429da88a413530c17976..v0.9.1) - 2026-12-18
 #### Bug Fixes
 - (**auto**) scope syntax node pairs to the git hunk - ([2937cb5](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/2937cb533e208d8773f114e4e9988a0f797b1816)) - Ku6epXBOCTuK
