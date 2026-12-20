@@ -1,0 +1,25 @@
+[package]
+name = "goh-blank"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+description = "Blank line formatter for goh."
+license.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "goh-blank"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4.6.0", features = ["derive"] }
+goh-core = { path = "../goh-core" }
+oxc_allocator = "0.163.0"
+oxc_ast = "0.163.0"
+oxc_ast_visit = "0.163.0"
+oxc_parser = "0.163.0"
+oxc_span = "0.163.0"
+proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
+syn = { version = "3", features = ["full", "parsing", "extra-traits", "visit"] }

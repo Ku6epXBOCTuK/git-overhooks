@@ -4,6 +4,7 @@ install:
 	cargo install --path . --force
 	cargo install --path crates/goh-comments --force
 	cargo install --path crates/goh-ascii --force
+	cargo install --path crates/goh-blank --force
 	"{{cargo_bin}}" install
 
 check:

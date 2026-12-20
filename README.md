@@ -14,8 +14,8 @@ Two built-in checks run in `pre-commit`: comment rules (`goh-comments`) and the
 ASCII check for tests (`goh-ascii`). The built-in `tasks` action runs in
 `post-commit` and closes tracker tasks when its endpoint is configured.
 Formatting is not built into goh: add a pre-commit user script for rustfmt,
-biome and a blank-line formatter, then check `git diff`. Command help and source
-code describe their behavior. See the links below.
+biome and `goh-blank`, then check `git diff`. Command help and source code
+describe their behavior. See the links below.
 
 ## Install
 
@@ -25,12 +25,12 @@ You need Rust and `just`.
 just install
 ```
 
-The command builds and installs the `goh`, `goh-comments` and `goh-ascii`
-binaries. It creates the structure in `~/.config/goh`, the hook wrappers, and
-sets `git config --global core.hooksPath`. The standalone check binaries use the
-same `~/.config/goh/goh.toml` and `.gohignore` files. If the path is already in
-use, `goh install` warns you. `goh install --force` saves the old path.
-`goh uninstall` restores it.
+The command builds and installs the `goh`, `goh-comments`, `goh-ascii` and
+`goh-blank` binaries. It creates the structure in `~/.config/goh`, the hook
+wrappers, and sets `git config --global core.hooksPath`. The standalone check
+binaries use the same `~/.config/goh/goh.toml` and `.gohignore` files. If the
+path is already in use, `goh install` warns you. `goh install --force` saves the
+old path. `goh uninstall` restores it.
 
 ## Basic use
 
@@ -48,6 +48,8 @@ goh-comments                 # report comment problems
 goh-comments --staged        # check staged files only
 goh-comments --write         # rewrite keywords and cut long blocks
 goh-ascii                    # check test names and messages for ASCII
+goh-blank                    # check blank lines between code blocks
+goh-blank --write            # normalize blank lines in the working tree
 goh ignore comments          # disable one built-in for the current repository
 goh ignore tasks             # disable tracker task closing in this repository
 goh ignore --list            # show ignore rules
@@ -66,6 +68,8 @@ built from the source code, so it stays in sync with the code.
   [`crates/goh-comments/src/comments/config.rs`](crates/goh-comments/src/comments/config.rs).
 - `goh-ascii --help`: what the ASCII check covers. Text:
   [`crates/goh-ascii/src/lib.rs`](crates/goh-ascii/src/lib.rs).
+- `goh-blank --help`: languages, grouping rules, comments and modes. Text:
+  [`crates/goh-blank/src/lib.rs`](crates/goh-blank/src/lib.rs).
 - `goh ignore --help` and `goh unignore --help`: repository keys, folders,
   built-ins. Text: [`src/commands/ignore.rs`](src/commands/ignore.rs).
 - `goh install --help`, `goh uninstall --help`, `goh check --help`: install,
@@ -178,9 +182,19 @@ and ordinary text files, stay unstaged for review.
 
 goh has no built-in formatter. Add a pre-commit script in
 `~/.config/goh/hooks.d/pre-commit.d/00-format.sh` (or in the repository hook
-folder). It runs before `01-comments.sh` and `02-ascii.sh`, runs rustfmt, biome
-and a blank-line formatter, then checks `git diff` and exits non-zero when
-formatting changed files. The blank-line formatter is tracked in GOH-26.
+folder). It runs before `01-comments.sh` and `02-ascii.sh`, runs rustfmt and
+biome, then `goh-blank --write`, then checks `git diff` and exits non-zero when
+formatting changed files:
+
+```sh
+rustfmt --edition 2024 $(git diff --cached --name-only --diff-filter=ACM -- '*.rs')
+biome format --write .
+goh-blank --write
+git diff --exit-code
+```
+
+Use `goh-blank --check` to report spacing differences without rewriting files,
+and `goh-blank --staged` to read the staged content from the git index.
 
 ## Add your own hook
 

@@ -1,5 +1,10 @@
 [workspace]
-members = ["crates/goh-core", "crates/goh-comments", "crates/goh-ascii"]
+members = [
+    "crates/goh-core",
+    "crates/goh-comments",
+    "crates/goh-ascii",
+    "crates/goh-blank",
+]
 resolver = "3"
 
 [workspace.package]
