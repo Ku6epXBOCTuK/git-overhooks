@@ -2,6 +2,14 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## [v0.11.0](https://github.com/Ku6epXBOCTuK/git-overhooks/compare/baa102ed9acef205f1f5ed0c7ba3a7f8bf111389..v0.11.0) - 2026-12-20
+#### Features
+- (**blank**) add syntax-aware blank line formatter - ([baa102e](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/baa102ed9acef205f1f5ed0c7ba3a7f8bf111389)) - Ku6epXBOCTuK
+#### Style
+- format via goh-blank - ([b66e510](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/b66e5107643110021498caa24234876a46dc05c3)) - Ku6epXBOCTuK
+
+- - -
+
 ## [v0.10.0](https://github.com/Ku6epXBOCTuK/git-overhooks/compare/f601d7ceb1ab85b86c1c56685e74a5b1d8d9d53f..v0.10.0) - 2026-12-19
 #### Features
 - (**hook**) authenticate task closing with project hook token - ([41b49a6](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/41b49a600811447c371f400e30e658d74e06f12d)) - Ku6epXBOCTuK
