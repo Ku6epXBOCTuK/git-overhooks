@@ -2,7 +2,7 @@ branch_whitelist = ["master"]
 ignore_merge_commits = true
 tag_prefix = "v"
 
-pre_bump_hooks = ["node scripts/bump-version.mjs {{version}}"]
+pre_bump_hooks = ["node scripts/bump-version.mjs {{version}}", "cargo update --workspace"]
 
 [changelog]
 path = "CHANGELOG.md"

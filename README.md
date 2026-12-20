@@ -19,7 +19,7 @@ describe their behavior. See the links below.
 
 ## Install
 
-You need Rust and `just`.
+You need Rust, Node.js and `just`.
 
 ```sh
 just install

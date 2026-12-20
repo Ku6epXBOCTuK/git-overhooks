@@ -24,6 +24,11 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Setup Rust
+        run: |
+          rustup show
+          cargo --version
+
       - name: Setup Cocogitto
         uses: ./.github/actions/setup-cocogitto
 

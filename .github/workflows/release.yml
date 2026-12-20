@@ -53,18 +53,18 @@ jobs:
 
       - name: Package (Unix)
         if: runner.os != 'Windows'
-        shell: bash
+        shell: pwsh
         run: |
-          for bin in goh goh-comments goh-ascii; do
-            tar -czf "${bin}-${{ matrix.target }}.tar.gz" -C "target/${{ matrix.target }}/release" "$bin"
-          done
+          node scripts/workspace-bins.mjs names | ForEach-Object {
+            tar -czf "${_}-${{ matrix.target }}.tar.gz" -C "target/${{ matrix.target }}/release" $_
+          }
 
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          foreach ($bin in "goh", "goh-comments", "goh-ascii") {
-            Compress-Archive -Path "target/${{ matrix.target }}/release/$bin.exe" -DestinationPath "$bin-${{ matrix.target }}.zip"
+          node scripts/workspace-bins.mjs names | ForEach-Object {
+            Compress-Archive -Path "target/${{ matrix.target }}/release/${_}.exe" -DestinationPath "${_}-${{ matrix.target }}.zip"
           }
 
       - name: Upload artifact
@@ -95,11 +95,6 @@ jobs:
           if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "cannot resolve a version from '$raw'" }
           $package = (Get-Content package.json -Raw | ConvertFrom-Json).version
           if ($package -ne $version) { throw "package.json has $package, expected $version" }
-          foreach ($name in "git-overhooks", "goh-core", "goh-comments", "goh-ascii") {
-            $pattern = '(?m)name = "' + $name + '"\r?\nversion = "([^"]+)"'
-            $found = [regex]::Match((Get-Content Cargo.lock -Raw), $pattern).Groups[1].Value
-            if ($found -ne $version) { throw "Cargo.lock $name has $found, expected $version" }
-          }
           $workspace = [regex]::Match((Get-Content Cargo.toml -Raw), '(?ms)^\[workspace\.package\]\s*(.*?)(?=^\[|\z)').Groups[1].Value
           $cargo = [regex]::Match($workspace, '(?m)^version = "([^"]+)"$').Groups[1].Value
           if ($cargo -ne $version) { throw "Cargo.toml workspace.package has $cargo, expected $version" }

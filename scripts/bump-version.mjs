@@ -22,11 +22,3 @@ function replace(path, pattern, label) {
 
 replace("../package.json", /^([ \t]*"version": ")[^"]+(",?\r?)$/m, "package version");
 replace("../Cargo.toml", /^(version = ")[^"]+("\r?)$/m, "workspace version");
-
-for (const name of ["git-overhooks", "goh-core", "goh-comments", "goh-ascii"]) {
-	replace(
-		"../Cargo.lock",
-		new RegExp(`(name = "${name}"\\r?\\nversion = ")[^"]+(")`),
-		`lockfile version for ${name}`,
-	);
-}

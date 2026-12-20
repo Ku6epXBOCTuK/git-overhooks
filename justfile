@@ -1,10 +1,7 @@
 cargo_bin := env_var("CARGO_HOME") + "/bin/goh.exe"
 
 install:
-	cargo install --path . --force
-	cargo install --path crates/goh-comments --force
-	cargo install --path crates/goh-ascii --force
-	cargo install --path crates/goh-blank --force
+	node scripts/workspace-bins.mjs install
 	"{{cargo_bin}}" install
 
 check:
