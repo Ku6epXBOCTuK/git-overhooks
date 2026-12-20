@@ -45,17 +45,21 @@ fn removal_edit(
     if block.close.is_none() {
         let last_line = block.lines.last()?;
         let prefix = &source[first_line.line_start..token.span.start];
+
         if prefix.chars().all(whitespace_or_bom) {
             return Some(TextEdit {
                 span: Span::new(first_line.line_start, last_line.line_end),
                 replacement: String::new(),
             });
         }
+
         let mut start = token.span.start;
+
         while start > first_line.line_start && matches!(source.as_bytes()[start - 1], b' ' | b'\t')
         {
             start -= 1;
         }
+
         return Some(TextEdit {
             span: Span::new(start, token.span.end),
             replacement: String::new(),
@@ -80,6 +84,7 @@ fn removal_edit(
 
     let mut start = token.span.start;
     let mut end = token.span.end;
+
     if prefix_is_space {
         while end < end_line.text_end && matches!(source.as_bytes()[end], b' ' | b'\t') {
             end += 1;
@@ -109,6 +114,7 @@ fn process_source(
         config.plain_doc_for(file),
         &config.directives,
     );
+
     if blocks.is_empty() {
         return (None, Vec::new());
     }
@@ -141,6 +147,7 @@ fn process_source(
             // NOTE: a block that disappears takes all its other problems with
             // it, so only the removal is reported for it.
             block_findings.retain(|finding| finding.action == Action::NoKeyword);
+
             if let Some(edit) = removal_edit(source, &lines, block) {
                 edits.push(edit);
             }
@@ -158,6 +165,7 @@ fn process_source(
     edits.sort_by_key(|edit| std::cmp::Reverse(edit.span.start));
     let mut output = source.to_string();
     let mut boundary = source.len();
+
     for edit in edits {
         debug_assert!(
             edit.span.end <= boundary,
@@ -287,6 +295,7 @@ fn format_extension_row(marker: &str, extensions: &[&str]) -> String {
             output.push('\n');
             line.clone_from(&indent);
         }
+
         line.push_str(extension);
         line.push(' ');
         has_extension = true;

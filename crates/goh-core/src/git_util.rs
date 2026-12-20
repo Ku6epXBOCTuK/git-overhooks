@@ -92,6 +92,7 @@ pub fn git_config(root: &Path, key: &str) -> Result<Option<String>, Error> {
         Some(0) => {
             let value = String::from_utf8_lossy(&output.stdout);
             let value = value.trim();
+
             if value.is_empty() {
                 Ok(None)
             } else {
@@ -129,6 +130,7 @@ pub fn git_stdin(root: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, Er
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|err| git_error(&command, err.to_string()))?;
+
     {
         let mut stdin = child
             .stdin
@@ -138,12 +140,15 @@ pub fn git_stdin(root: &Path, args: &[&str], input: &[u8]) -> Result<Vec<u8>, Er
             .write_all(input)
             .map_err(|err| git_error(&command, err.to_string()))?;
     }
+
     let output = child
         .wait_with_output()
         .map_err(|err| git_error(&command, err.to_string()))?;
+
     if !output.status.success() {
         return Err(git_failed(args, output.status, &output.stderr));
     }
+
     Ok(output.stdout)
 }
 
@@ -176,9 +181,11 @@ pub fn collect_files(root: &Path, origin: SourceOrigin) -> Result<Vec<String>, E
     if origin == SourceOrigin::Index {
         return Ok(set.into_iter().collect());
     }
+
     for file in git_z(root, &["ls-files", "-z", "--modified"])? {
         set.insert(file);
     }
+
     for file in git_z(root, &["ls-files", "-z", "--others", "--exclude-standard"])? {
         set.insert(file);
     }
@@ -194,13 +201,17 @@ pub fn repo_root() -> Result<PathBuf, Error> {
         .args(args)
         .output()
         .map_err(|err| git_error(&git_command(&args), err.to_string()))?;
+
     if !output.status.success() {
         return Err(git_failed(&args, output.status, &output.stderr));
     }
+
     let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+
     if text.is_empty() {
         return Err(git_error(&git_command(&args), "empty output"));
     }
+
     Ok(PathBuf::from(text))
 }
 
@@ -296,6 +307,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("goh-git-z-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
+
         for args in [
             &["init", "-q"][..],
             &["config", "user.email", "test@example.com"],
@@ -308,6 +320,7 @@ mod tests {
                 .unwrap();
             assert!(status.success(), "{args:?}");
         }
+
         std::fs::write(root.join("файл.txt"), "x\n").unwrap();
         let status = Command::new("git")
             .args(["add", "файл.txt"])

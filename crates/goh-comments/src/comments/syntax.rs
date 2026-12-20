@@ -14,6 +14,7 @@ impl BlockDelimiters {
         open: "/*",
         close: "*/",
     };
+
     pub(crate) const HTML: Self = Self {
         open: "<!--",
         close: "-->",
@@ -79,12 +80,15 @@ pub(crate) fn syntax_for(language: Language) -> Syntax {
 
 pub(crate) fn extension_groups() -> Vec<(&'static str, Vec<&'static str>)> {
     let mut groups: Vec<(&'static str, Vec<&'static str>)> = Vec::new();
+
     for (language, extension) in Language::extensions() {
         let marker = syntax_for(language).line[0];
+
         match groups.iter_mut().find(|(existing, _)| *existing == marker) {
             Some((_, extensions)) => extensions.push(extension),
             None => groups.push((marker, vec![extension])),
         }
     }
+
     groups
 }

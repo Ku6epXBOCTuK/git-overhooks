@@ -17,6 +17,7 @@ enum DiffKind {
     Insertion,
     Modification,
 }
+
 struct Classifier<'a> {
     group: &'a Group,
     diff: &'a SyntaxDiff,
@@ -58,13 +59,17 @@ impl Classifier<'_> {
             )
         });
         let mut maximal: Vec<usize> = Vec::new();
+
         for index in candidates {
             let span = &new_nodes[index].span;
+
             if maximal.iter().any(|&kept| new_nodes[kept].contains(span)) {
                 continue;
             }
+
             maximal.push(index);
         }
+
         maximal.sort_by_key(|&index| new_nodes[index].span.start);
         maximal
     }
@@ -73,6 +78,7 @@ impl Classifier<'_> {
         let old_nodes = self.diff.old_model().nodes();
         let new_nodes = self.diff.new_model().nodes();
         let mut changes = Vec::new();
+
         for &new_index in maximal {
             let new_node = &new_nodes[new_index];
             let kind = ChangeKind::from_node(new_node.kind);
@@ -81,13 +87,16 @@ impl Classifier<'_> {
             } else {
                 DiffKind::Modification
             };
+
             match decide_node(new_index, self.diff, self.pairs, self.new_side, diff_kind) {
                 Decision::Replace { old_index } => {
                     let old_node = &old_nodes[old_index];
                     let replacement = self.new_source[new_node.span.clone()].to_string();
+
                     if self.old_source[old_node.span.clone()] == replacement {
                         continue;
                     }
+
                     changes.push(Change {
                         kind,
                         old_span: old_node.span.clone(),
@@ -118,6 +127,7 @@ impl Classifier<'_> {
                 Decision::InsertMiddle => {
                     let old_context = self.old_side.range();
                     let new_context = self.new_side.range();
+
                     if let Some((point, replacement)) = middle_insertion(
                         self.old_source,
                         self.new_source,
@@ -136,6 +146,7 @@ impl Classifier<'_> {
                 }
             }
         }
+
         changes
     }
 }
@@ -166,6 +177,7 @@ pub(super) fn classify_parsed_group(
     if let (HunkSide::Lines(old_range), HunkSide::Lines(new_range)) = (&old_side, &new_side) {
         changes.extend(rename_changes(diff, old_source, old_range, new_range));
     }
+
     add_deletions(
         &mut changes,
         old_source,
@@ -221,14 +233,17 @@ fn lift_edits(
     let old_nodes = old_model.nodes();
     let new_nodes = new_model.nodes();
     let mut edits = Vec::new();
+
     for (new_index, new_node) in new_nodes.iter().enumerate() {
         if !new_node.kind.is_materialization_unit() {
             continue;
         }
+
         let Some(old_index) = pairs.paired_old(new_index) else {
             continue;
         };
         let old_node = &old_nodes[old_index];
+
         if old_node.kind != new_node.kind
             || !old_side.affects(&old_node.span)
             || !new_side.affects(&new_node.span)
@@ -237,6 +252,7 @@ fn lift_edits(
         {
             continue;
         }
+
         if changes.iter().any(|change| {
             change.kind == ChangeKind::BlankLine
                 && (overlaps(&change.old_span, &old_node.span)
@@ -246,12 +262,15 @@ fn lift_edits(
         }) {
             continue;
         }
+
         let mut covered = Vec::new();
         let mut invalid = false;
+
         for change in changes {
             let Some(new_span) = &change.new_span else {
                 continue;
             };
+
             if change.old_span.is_empty() {
                 if old_node.span.start <= change.old_span.start
                     && change.old_span.start < old_node.span.end
@@ -259,28 +278,36 @@ fn lift_edits(
                     invalid = true;
                     break;
                 }
+
                 continue;
             }
+
             if !overlaps(&change.old_span, &old_node.span) {
                 continue;
             }
+
             if !contained(&change.old_span, &old_node.span) || !contained(new_span, &new_node.span)
             {
                 invalid = true;
                 break;
             }
+
             covered.push((change.old_span.clone(), new_span.clone()));
         }
+
         if invalid {
             continue;
         }
+
         covered.sort_by_key(|(old, _)| old.start);
+
         if covered
             .windows(2)
             .any(|pair| pair[0].1.start >= pair[1].1.start)
         {
             continue;
         }
+
         let old_covered: Vec<Range<usize>> = covered.iter().map(|(old, _)| old.clone()).collect();
         let new_covered: Vec<Range<usize>> = covered.iter().map(|(_, new)| new.clone()).collect();
         let Some(old_tokens) =
@@ -293,9 +320,11 @@ fn lift_edits(
         else {
             continue;
         };
+
         if old_tokens != new_tokens {
             continue;
         }
+
         let Some(layout_changed) = gaps_layout_changed(
             &covered,
             old_source,
@@ -305,14 +334,17 @@ fn lift_edits(
         ) else {
             continue;
         };
+
         if !layout_changed {
             continue;
         }
+
         edits.push(TextEdit {
             old_span: old_node.span.clone(),
             replacement: new_source[new_node.span.clone()].to_string(),
         });
     }
+
     edits
 }
 
@@ -323,27 +355,34 @@ fn uncovered_segments<'a>(
     covered: &[Range<usize>],
 ) -> Option<Vec<&'a str>> {
     let mut segments = Vec::new();
+
     for segment in model.significant() {
         if !intersects(segment, span) {
             continue;
         }
+
         if !contained(segment, span) {
             return None;
         }
+
         let mut is_covered = false;
+
         for cover in covered {
             if overlaps(segment, cover) {
                 if contained(segment, cover) {
                     is_covered = true;
                     break;
                 }
+
                 return None;
             }
         }
+
         if !is_covered {
             segments.push(&source[segment.clone()]);
         }
     }
+
     Some(segments)
 }
 
@@ -357,29 +396,38 @@ fn gaps_layout_changed(
     let mut old_cursor = old_span.start;
     let mut new_cursor = new_span.start;
     let mut changed = false;
+
     for (old_cover, new_cover) in covered {
         if old_cover.start < old_cursor || new_cover.start < new_cursor {
             return None;
         }
+
         let old_gap = &old_source[old_cursor..old_cover.start];
         let new_gap = &new_source[new_cursor..new_cover.start];
+
         if old_gap != new_gap {
             if blank_line_count(old_gap) != blank_line_count(new_gap) {
                 return None;
             }
+
             changed = true;
         }
+
         old_cursor = old_cover.end;
         new_cursor = new_cover.end;
     }
+
     let old_gap = &old_source[old_cursor..old_span.end];
     let new_gap = &new_source[new_cursor..new_span.end];
+
     if old_gap != new_gap {
         if blank_line_count(old_gap) != blank_line_count(new_gap) {
             return None;
         }
+
         changed = true;
     }
+
     Some(changed)
 }
 
@@ -401,22 +449,27 @@ enum Decision {
 
 fn rejected_containers(diff: &SyntaxDiff, pairs: &HunkPairs) -> BTreeSet<usize> {
     let mut rejected = BTreeSet::new();
+
     for (index, node) in diff.new_model().nodes().iter().enumerate() {
         if node.kind.is_container() && pairs.paired_old(index).is_none() {
             rejected.insert(index);
         }
     }
+
     rejected
 }
 
 fn has_rejected_ancestor(index: usize, nodes: &[SyntaxNode], rejected: &BTreeSet<usize>) -> bool {
     let mut parent = nodes[index].parent;
+
     while let Some(parent_index) = parent {
         if rejected.contains(&parent_index) {
             return true;
         }
+
         parent = nodes.get(parent_index).and_then(|node| node.parent);
     }
+
     false
 }
 
@@ -429,12 +482,14 @@ fn accepts(
     new_side: &HunkSide,
 ) -> bool {
     let new_node = &diff.new_model().nodes()[index];
+
     if new_node.kind == NodeKind::Attribute {
         return new_node
             .parent
             .and_then(|parent| diff.new_model().nodes().get(parent))
             .is_some();
     }
+
     let Some(old_index) = pairs.paired_old(index) else {
         return new_node.kind.is_unconditional() && matches!(new_side, HunkSide::Lines(_));
     };
@@ -473,15 +528,18 @@ fn decide_node(
     diff_kind: DiffKind,
 ) -> Decision {
     let new_node = &diff.new_model().nodes()[new_index];
+
     if matches!(new_node.kind, NodeKind::Declaration | NodeKind::Import)
         && matches!(diff_kind, DiffKind::Insertion)
         && new_side.covers(&new_node.span)
     {
         return Decision::InsertDeclaration;
     }
+
     if let Some(old_index) = pairs.paired_old(new_index) {
         return Decision::Replace { old_index };
     }
+
     match new_node.kind {
         NodeKind::Declaration | NodeKind::Import => Decision::InsertDeclaration,
         _ => Decision::InsertMiddle,
@@ -501,12 +559,15 @@ fn add_deletions(
         if !matches!(old.kind, NodeKind::Declaration | NodeKind::Import) {
             continue;
         }
+
         if !old_side.covers(&old.span) {
             continue;
         }
+
         if matches!(new_side, HunkSide::Lines(_)) && pairs.paired_new(index).is_some() {
             continue;
         }
+
         let first_line = old_lines.line_index(old.span.start);
         let last_line = old_lines.line_index(old.span.end.saturating_sub(1));
         let start = old_lines

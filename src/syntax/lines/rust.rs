@@ -31,6 +31,7 @@ fn strip_visibility(mut text: &str) -> &str {
     } else if let Some(rest) = text.strip_prefix("pub ") {
         text = rest;
     }
+
     text
 }
 
@@ -44,12 +45,15 @@ fn is_destructuring_binding(text: &str) -> bool {
 
 fn is_declaration(line: &str) -> bool {
     let text = strip_visibility(line.trim_start());
+
     if text.starts_with("mod ") {
         return !text.contains('{') && text.contains(';');
     }
+
     if text.starts_with("use ") || text.starts_with("extern crate ") {
         return true;
     }
+
     if text.starts_with("struct ")
         || text.starts_with("enum ")
         || text.starts_with("union ")
@@ -57,6 +61,7 @@ fn is_declaration(line: &str) -> bool {
     {
         return true;
     }
+
     is_destructuring_binding(text)
 }
 
@@ -64,8 +69,10 @@ fn attribute_end(lines: &[String], start: usize) -> Option<usize> {
     if !lines[start].trim().starts_with("#[") {
         return None;
     }
+
     let mut depth = 0isize;
     let mut opened = false;
+
     for (offset, line) in lines[start..].iter().enumerate() {
         for ch in line.trim().chars() {
             if ch == '[' {
@@ -75,22 +82,26 @@ fn attribute_end(lines: &[String], start: usize) -> Option<usize> {
                 depth -= 1;
             }
         }
+
         if opened && depth <= 0 {
             return Some(start + offset + 1);
         }
     }
+
     Some(lines.len())
 }
 
 fn mark_whole(lines: &mut [SyntaxLine], code: &[String], start: usize) -> usize {
     let mut braces: Option<usize> = None;
     let mut index = start;
+
     loop {
         let line = &mut lines[index];
         line.whole = true;
         line.mechanical.fill(true);
         let text = code[index].trim();
         let mut closed = false;
+
         for ch in text.chars() {
             match ch {
                 '{' => braces = Some(braces.unwrap_or(0) + 1),
@@ -100,16 +111,20 @@ fn mark_whole(lines: &mut [SyntaxLine], code: &[String], start: usize) -> usize 
                             closed = true;
                             break;
                         }
+
                         braces = Some(depth - 1);
                     }
                 }
                 _ => {}
             }
         }
+
         if closed || (braces.is_none() && text.ends_with(';')) {
             return index;
         }
+
         index += 1;
+
         if index >= lines.len() {
             return lines.len().saturating_sub(1);
         }
@@ -133,56 +148,70 @@ fn is_fn_prefix(token: &str) -> bool {
 fn signature_start(code: &[String], start: usize) -> Option<SignatureStart> {
     let text = code[start].trim();
     let tokens: Vec<&str> = text.split_whitespace().collect();
+
     for (index, token) in tokens.iter().enumerate() {
         if *token != "fn" {
             continue;
         }
+
         if !tokens[..index].iter().all(|token| is_fn_prefix(token)) {
             continue;
         }
+
         let name = tokens
             .get(index + 1)
             .map_or_default(|token| identifier_prefix(token));
+
         if name.is_empty() {
             continue;
         }
+
         return Some(SignatureStart { name });
     }
+
     None
 }
 
 fn associate_attributes(lines: &mut [SyntaxLine], code: &[String], refs: &[Option<DeclRef>]) {
     let mut index = 0;
+
     while index < lines.len() {
         let Some(mut end) = attribute_end(code, index) else {
             index += 1;
             continue;
         };
         let begin = index;
+
         loop {
             let mut next = end;
+
             while next < lines.len() && code[next].trim().is_empty() {
                 next += 1;
             }
+
             if next < lines.len()
                 && let Some(next_end) = attribute_end(code, next)
             {
                 end = next_end;
                 continue;
             }
+
             if next < lines.len()
                 && let Some(target) = refs[next]
             {
                 for line in &mut lines[begin..end] {
                     line.mechanical.fill(true);
+
                     match target {
                         DeclRef::Whole => line.whole = true,
                         DeclRef::Signature(signature) => line.signature = Some(signature),
                     }
                 }
             }
+
             break;
         }
+
         index = end;
     }
 }
@@ -202,18 +231,22 @@ pub(crate) fn parse(source: &str) -> FileSyntax {
     let mut refs = vec![None; lines.len()];
     let mut signatures = Vec::new();
     let mut index = 0;
+
     while index < lines.len() {
         let trimmed = code[index].trim();
+
         if trimmed.is_empty() {
             index += 1;
             continue;
         }
+
         if is_declaration(trimmed) {
             refs[index] = Some(DeclRef::Whole);
             let last = mark_whole(&mut lines, &code, index);
             index = last + 1;
             continue;
         }
+
         if let Some(start) = signature_start(&code, index) {
             let signature = signatures.len();
             signatures.push(Signature {
@@ -226,8 +259,10 @@ pub(crate) fn parse(source: &str) -> FileSyntax {
             index = last + 1;
             continue;
         }
+
         index += 1;
     }
+
     associate_attributes(&mut lines, &code, &refs);
     FileSyntax { lines, signatures }
 }

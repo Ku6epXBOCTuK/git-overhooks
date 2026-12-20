@@ -61,6 +61,7 @@ fn same_normalized(left: &str, right: &str) -> bool {
     {
         left.eq_ignore_ascii_case(right)
     }
+
     #[cfg(not(windows))]
     {
         left == right
@@ -77,6 +78,7 @@ fn canonical_or_identity(path: PathBuf) -> PathBuf {
 pub(crate) fn classify(current: &Path, installed: &Path) -> HooksPathStatus {
     let current = canonical_or_identity(current.to_path_buf());
     let installed = canonical_or_identity(installed.to_path_buf());
+
     if same_normalized(&normalized(&current), &normalized(&installed)) {
         HooksPathStatus::Healthy
     } else {
@@ -94,9 +96,11 @@ fn managed_dir(app: &AppPaths) -> PathBuf {
 
 pub(crate) fn installed_dir(app: &AppPaths) -> Result<PathBuf, AppError> {
     let dir = managed_dir(app);
+
     if !dir.is_dir() {
         return Err(AppError::HooksPathBinMissing(dir));
     }
+
     Ok(dunce::canonicalize(&dir)?)
 }
 
@@ -155,6 +159,7 @@ fn uninstall_global_at(
     let outcome = match git.status(managed)? {
         HooksPathStatus::Healthy => {
             let previous = read_previous_at(config)?;
+
             match previous {
                 Some(previous) if !same_dir(&previous, managed) => {
                     git.set_global(&previous)?;

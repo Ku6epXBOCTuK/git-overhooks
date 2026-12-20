@@ -11,12 +11,14 @@ use libtest_mimic::{Arguments, Failed, Trial};
 fn main() -> Result<ExitCode, Box<dyn Error>> {
     let args = Arguments::from_args();
     let mut tests = Vec::new();
+
     for name in fixture_cases()? {
         let case = name.clone();
         tests.push(Trial::test(name, move || {
             run_fixture(&case).map_err(Failed::from)
         }));
     }
+
     tests.extend(cli_tests());
     Ok(libtest_mimic::run(&args, tests).exit_code())
 }
@@ -66,12 +68,14 @@ impl TempRepo {
             .current_dir(&self.root)
             .output()
             .map_err(|error| format!("run goh auto {args:?}: {error}"))?;
+
         if !output.status.success() {
             return Err(format!(
                 "goh auto {args:?} failed: {}",
                 String::from_utf8_lossy(&output.stderr)
             ));
         }
+
         String::from_utf8(output.stdout)
             .map_err(|error| format!("goh stdout is not utf-8: {error}"))
     }
@@ -82,9 +86,11 @@ impl TempRepo {
             .current_dir(&self.root)
             .output()
             .map_err(|error| format!("run git show {path}: {error}"))?;
+
         if !output.status.success() {
             return Ok(None);
         }
+
         String::from_utf8(output.stdout)
             .map(Some)
             .map_err(|error| format!("staged {path} is not utf-8: {error}"))
@@ -103,12 +109,14 @@ fn run_git(root: &Path, args: &[&str]) -> Result<Output, String> {
         .current_dir(root)
         .output()
         .map_err(|error| format!("run git {args:?}: {error}"))?;
+
     if !output.status.success() {
         return Err(format!(
             "git {args:?}: {}",
             String::from_utf8_lossy(&output.stderr)
         ));
     }
+
     Ok(output)
 }
 
@@ -121,28 +129,34 @@ fn fixture_cases() -> Result<Vec<String>, String> {
     let entries =
         fs::read_dir(&root).map_err(|error| format!("read {}: {error}", root.display()))?;
     let mut names = Vec::new();
+
     for entry in entries {
         let entry = entry.map_err(|error| format!("read fixture entry: {error}"))?;
         let file_type = entry
             .file_type()
             .map_err(|error| format!("read fixture type: {error}"))?;
+
         if !file_type.is_dir() {
             continue;
         }
+
         let name = entry
             .file_name()
             .into_string()
             .map_err(|name| format!("fixture name is not utf-8: {}", name.to_string_lossy()))?;
         names.push(name);
     }
+
     names.sort();
     Ok(names)
 }
 
 fn run_fixture(name: &str) -> Result<(), String> {
     let dir = fixture_root().join(name);
+
     for tree in ["base", "worktree", "expected"] {
         let path = dir.join(tree);
+
         if !path.is_dir() {
             return Err(format!(
                 "fixture {name}: missing {tree}/ directory at {}",
@@ -161,6 +175,7 @@ fn run_fixture(name: &str) -> Result<(), String> {
         .current_dir(&repo.root)
         .output()
         .map_err(|error| format!("fixture {name}: run goh auto: {error}"))?;
+
     if !output.status.success() {
         return Err(format!(
             "fixture {name}: goh auto failed: {}",
@@ -177,41 +192,51 @@ fn run_fixture(name: &str) -> Result<(), String> {
     let mut problems = Vec::new();
     let expected_paths: BTreeSet<&String> = expected_files.keys().collect();
     let actual_paths: BTreeSet<&String> = actual_files.keys().collect();
+
     for path in expected_paths.difference(&actual_paths) {
         problems.push(format!("missing from index: {path}"));
     }
+
     for path in actual_paths.difference(&expected_paths) {
         problems.push(format!("unexpected in index: {path}"));
     }
+
     for path in expected_paths.intersection(&actual_paths) {
         let expected_bytes = fs::read(&expected_files[*path])
             .map_err(|error| format!("read {}: {error}", expected_files[*path].display()))?;
         let actual_bytes = fs::read(&actual_files[*path])
             .map_err(|error| format!("read {}: {error}", actual_files[*path].display()))?;
+
         if expected_bytes != actual_bytes {
             problems.push(format!("content differs: {path}"));
         }
     }
+
     if problems.is_empty() {
         return Ok(());
     }
 
     let diffs = failure_diffs(&repo.root, &dir.join("base"), &expected, &actual);
     let mut message = format!("fixture {name}: index differs from expected\n");
+
     for problem in &problems {
         message.push_str(problem);
         message.push('\n');
     }
+
     message.push_str(&diffs);
     Err(message)
 }
 
 fn failure_diffs(repo: &Path, base: &Path, expected: &Path, actual: &Path) -> String {
     let diff_root = repo.join("diff");
+
     if fs::create_dir_all(&diff_root).is_err() {
         return String::new();
     }
+
     let mut text = String::new();
+
     for (label, from, to) in [
         ("base -> expected", base, expected),
         ("expected -> actual", expected, actual),
@@ -220,13 +245,16 @@ fn failure_diffs(repo: &Path, base: &Path, expected: &Path, actual: &Path) -> St
         let to_target = diff_root.join("to");
         let _ = fs::remove_dir_all(&from_target);
         let _ = fs::remove_dir_all(&to_target);
+
         if copy_tree(from, &from_target).is_err() || copy_tree(to, &to_target).is_err() {
             continue;
         }
+
         let output = Command::new("git")
             .args(["diff", "--no-index", "--no-color", "--", "from", "to"])
             .current_dir(&diff_root)
             .output();
+
         if let Ok(output) = output {
             let rendered = String::from_utf8_lossy(&output.stdout);
             text.push_str("--- ");
@@ -236,6 +264,7 @@ fn failure_diffs(repo: &Path, base: &Path, expected: &Path, actual: &Path) -> St
             text.push('\n');
         }
     }
+
     text
 }
 
@@ -243,16 +272,19 @@ fn materialize_index(root: &Path, target: &Path) -> Result<(), String> {
     let _ = fs::remove_dir_all(target);
     fs::create_dir_all(target).map_err(|error| format!("create {}: {error}", target.display()))?;
     let listed = run_git(root, &["ls-files", "-z"])?;
+
     for raw in listed.stdout.split(|byte| *byte == 0) {
         if raw.is_empty() {
             continue;
         }
+
         let path = std::str::from_utf8(raw)
             .map_err(|error| format!("index path is not utf-8: {error}"))?
             .to_string();
         let content = run_git(root, &["show", &format!(":{path}")])?;
         write_file(&target.join(&path), &content.stdout)?;
     }
+
     Ok(())
 }
 
@@ -260,12 +292,14 @@ fn tree_files(root: &Path) -> Result<BTreeMap<String, PathBuf>, String> {
     fn visit(root: &Path, dir: &Path, files: &mut BTreeMap<String, PathBuf>) -> Result<(), String> {
         let entries =
             fs::read_dir(dir).map_err(|error| format!("read {}: {error}", dir.display()))?;
+
         for entry in entries {
             let entry = entry.map_err(|error| format!("read {}: {error}", dir.display()))?;
             let path = entry.path();
             let file_type = entry
                 .file_type()
                 .map_err(|error| format!("read {}: {error}", path.display()))?;
+
             if file_type.is_dir() {
                 visit(root, &path, files)?;
             } else {
@@ -277,8 +311,10 @@ fn tree_files(root: &Path) -> Result<BTreeMap<String, PathBuf>, String> {
                 files.insert(relative, path);
             }
         }
+
         Ok(())
     }
+
     let mut files = BTreeMap::new();
     visit(root, root, &mut files)?;
     Ok(files)
@@ -287,6 +323,7 @@ fn tree_files(root: &Path) -> Result<BTreeMap<String, PathBuf>, String> {
 fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
     let entries =
         fs::read_dir(from).map_err(|error| format!("read {}: {error}", from.display()))?;
+
     for entry in entries {
         let entry = entry.map_err(|error| format!("read {}: {error}", from.display()))?;
         let path = entry.path();
@@ -294,6 +331,7 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
         let file_type = entry
             .file_type()
             .map_err(|error| format!("read {}: {error}", path.display()))?;
+
         if file_type.is_dir() {
             fs::create_dir_all(&target)
                 .map_err(|error| format!("create {}: {error}", target.display()))?;
@@ -303,6 +341,7 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
                 fs::create_dir_all(parent)
                     .map_err(|error| format!("create {}: {error}", parent.display()))?;
             }
+
             let content =
                 fs::read(&path).map_err(|error| format!("read {}: {error}", path.display()))?;
             fs::write(&target, content).map_err(|error| {
@@ -314,22 +353,27 @@ fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
             })?;
         }
     }
+
     Ok(())
 }
 
 fn replace_tree(root: &Path, from: &Path) -> Result<(), String> {
     let entries =
         fs::read_dir(root).map_err(|error| format!("read {}: {error}", root.display()))?;
+
     for entry in entries {
         let entry = entry.map_err(|error| format!("read {}: {error}", root.display()))?;
         let name = entry.file_name();
+
         if name == ".git" || name == "hooks" {
             continue;
         }
+
         let path = entry.path();
         let file_type = entry
             .file_type()
             .map_err(|error| format!("read {}: {error}", path.display()))?;
+
         if file_type.is_dir() {
             fs::remove_dir_all(&path)
                 .map_err(|error| format!("remove {}: {error}", path.display()))?;
@@ -338,6 +382,7 @@ fn replace_tree(root: &Path, from: &Path) -> Result<(), String> {
                 .map_err(|error| format!("remove {}: {error}", path.display()))?;
         }
     }
+
     copy_tree(from, root)
 }
 
@@ -346,6 +391,7 @@ fn write_file(path: &Path, content: &[u8]) -> Result<(), String> {
         fs::create_dir_all(parent)
             .map_err(|error| format!("create {}: {error}", parent.display()))?;
     }
+
     fs::write(path, content).map_err(|error| format!("write {}: {error}", path.display()))
 }
 
@@ -380,9 +426,11 @@ fn manifests_and_lock_files_are_staged_whole() -> Result<(), String> {
         "Gemfile.lock",
         "nested/package/app/package.json",
     ];
+
     for file in files {
         repo.write(file, "alpha\n")?;
     }
+
     repo.write("README.md", "old prose\nkeep line\n")?;
     repo.write("config.toml", "old = 1\n")?;
     repo.stage_and_commit()?;
@@ -390,15 +438,18 @@ fn manifests_and_lock_files_are_staged_whole() -> Result<(), String> {
     for file in files {
         repo.write(file, "alpha\nextra line\n")?;
     }
+
     repo.write("README.md", "new prose\nkeep line\nadded line\n")?;
     repo.write("config.toml", "old = 1\nnew = 2\n")?;
 
     let output = repo.auto(&[])?;
     let whole = format!("{} whole file(s)", files.len());
     check_output(&output, &whole)?;
+
     for file in files {
         check_staged(&repo, file, Some("alpha\nextra line\n"))?;
     }
+
     check_staged(&repo, "README.md", Some("old prose\nkeep line\n"))?;
     check_staged(&repo, "config.toml", Some("old = 1\n"))?;
     Ok(())
@@ -476,6 +527,7 @@ fn check_output(output: &str, expected: &str) -> Result<(), String> {
 
 fn check_staged(repo: &TempRepo, path: &str, expected: Option<&str>) -> Result<(), String> {
     let actual = repo.staged(path)?;
+
     if actual.as_deref() == expected {
         Ok(())
     } else {

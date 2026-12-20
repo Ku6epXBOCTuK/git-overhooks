@@ -49,6 +49,7 @@ impl Collector<'_> {
         if span.start >= span.end {
             return None;
         }
+
         let index = self.nodes.len();
         self.nodes.push(SyntaxNode {
             kind,
@@ -115,6 +116,7 @@ impl<'a> Visit<'a> for Collector<'a> {
         if it.shorthand {
             return;
         }
+
         walk::walk_object_property(self, it);
     }
 
@@ -122,6 +124,7 @@ impl<'a> Visit<'a> for Collector<'a> {
         if it.shorthand {
             return;
         }
+
         walk::walk_binding_property(self, it);
     }
 
@@ -135,6 +138,7 @@ impl<'a> Visit<'a> for Collector<'a> {
         if self.parent.is_some() {
             self.add(NodeKind::Attribute, it.span.start, it.span.end);
         }
+
         walk::walk_decorator(self, it);
     }
 
@@ -142,6 +146,7 @@ impl<'a> Visit<'a> for Collector<'a> {
         if self.parent.is_some() {
             self.add(NodeKind::Attribute, it.span.start, it.span.end);
         }
+
         walk::walk_jsx_attribute(self, it);
     }
 
@@ -211,9 +216,11 @@ impl<'a> Visit<'a> for Collector<'a> {
         let callee = it.callee.span();
         self.callees
             .push(callee.start as usize..callee.end as usize);
+
         if let Some((start, end)) = self.arguments_span(search_start, it.span.end) {
             self.add_anchored(NodeKind::CallArguments, start, end, callee);
         }
+
         walk::walk_call_expression(self, it);
     }
 
@@ -225,9 +232,11 @@ impl<'a> Visit<'a> for Collector<'a> {
         let callee = it.callee.span();
         self.callees
             .push(callee.start as usize..callee.end as usize);
+
         if let Some((start, end)) = self.arguments_span(search_start, it.span.end) {
             self.add_anchored(NodeKind::CallArguments, start, end, callee);
         }
+
         walk::walk_new_expression(self, it);
     }
 
@@ -264,9 +273,11 @@ pub(super) fn parse(source: &str, file: &str) -> Option<SyntaxModel> {
         },
         TokensParserConfig,
     );
+
     if result.fatal_error || !result.diagnostics.is_empty() {
         return None;
     }
+
     let mut collector = Collector {
         source,
         nodes: Vec::new(),
@@ -281,11 +292,14 @@ pub(super) fn parse(source: &str, file: &str) -> Option<SyntaxModel> {
         .map(|range| (range.start, range.end))
         .collect();
     let mut tokens = Vec::new();
+
     for token in &result.tokens {
         let kind = token.kind();
+
         if kind.is_eof() || matches!(kind, Kind::Skip | Kind::HashbangComment) {
             continue;
         }
+
         let range = token.start() as usize..token.end() as usize;
         let text = source.get(range.clone()).map_or_default(str::to_string);
         let callee = collector
@@ -299,6 +313,7 @@ pub(super) fn parse(source: &str, file: &str) -> Option<SyntaxModel> {
             text,
         });
     }
+
     let significant =
         super::significant_ranges(&tokens, super::lines::script::comment_ranges(source));
     Some(SyntaxModel::new(collector.nodes, tokens, significant))

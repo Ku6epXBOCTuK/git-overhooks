@@ -50,6 +50,7 @@ fn expected_keywords(keywords: &[String]) -> String {
         .iter()
         .map(|keyword| format!("{keyword}:"))
         .collect();
+
     match list.len() {
         0 => "a keyword".to_string(),
         1 => list[0].clone(),
@@ -101,6 +102,7 @@ pub(super) fn describe(finding: &Finding, expected: &str, mode: Mode) -> String 
 pub fn print_report(report: &Report) {
     let mode = report.mode;
     let issues = report.findings.len() + report.broken_encoding.len();
+
     if issues == 0 {
         println!("[goh] comments: ok");
         print_skipped(report);
@@ -133,6 +135,7 @@ pub fn print_report(report: &Report) {
             report.rewritten_files
         );
     }
+
     println!("[goh] Commit aborted: nothing was staged, review with git diff.");
     print_skipped(report);
 }

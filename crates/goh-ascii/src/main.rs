@@ -81,6 +81,7 @@ mod tests {
     fn help_lists_every_checked_extension() {
         let help = Cli::command().render_long_help().to_string();
         let tokens: Vec<&str> = help.split_whitespace().collect();
+
         for extension in goh_core::Language::extensions().filter_map(|(language, extension)| {
             (language == goh_core::Language::JsTs || language == goh_core::Language::Rust)
                 .then_some(extension)

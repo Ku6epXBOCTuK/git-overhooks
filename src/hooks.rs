@@ -18,6 +18,7 @@ pub(crate) enum Check {
 
 impl Check {
     pub(crate) const COUNT: usize = 2;
+
     #[cfg(test)]
     pub(crate) const ALL: [Self; Self::COUNT] = [Self::Comments, Self::Ascii];
 
@@ -57,6 +58,7 @@ impl Check {
                 let report =
                     goh_comments::check(root, &selection, goh_comments::Remove::Keep, app)?;
                 goh_comments::print_report(&report);
+
                 if report.failed() {
                     return Err(AppError::HookFailed(FailureCode::GENERIC));
                 }
@@ -66,6 +68,7 @@ impl Check {
                     goh_core::file_set::collect(root, goh_core::file_set::Mode::Staged, app)?;
                 let report = goh_ascii::scan(root, &selection)?;
                 goh_ascii::print_report(&report);
+
                 if report.failed() {
                     return Err(AppError::HookFailed(FailureCode::GENERIC));
                 }
@@ -83,6 +86,7 @@ pub(crate) enum Action {
 
 impl Action {
     pub(crate) const COUNT: usize = 1;
+
     #[cfg(test)]
     pub(crate) const ALL: [Self; Self::COUNT] = [Self::Tasks];
 

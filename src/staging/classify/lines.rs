@@ -9,6 +9,7 @@ enum MechanicalChanges {
     Allowed,
     Forbidden,
 }
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum FallbackEdit {
     Remove { line: usize },
@@ -25,11 +26,14 @@ impl FallbackEdit {
         new_to_old: &[Option<usize>],
     ) -> Vec<Self> {
         let mut edits = Vec::new();
+
         for (index, take) in removed.iter().copied().enumerate() {
             if !take {
                 continue;
             }
+
             let line = group.old_start + index;
+
             match old_to_new.get(index).copied().flatten() {
                 Some(new_index) => {
                     if added.get(new_index).copied().unwrap_or(false)
@@ -44,17 +48,20 @@ impl FallbackEdit {
                 None => edits.push(Self::Remove { line }),
             }
         }
+
         let fallback = if group.removed.is_empty() {
             group.old_start
         } else {
             group.old_start.saturating_sub(1)
         };
+
         for (index, text) in group.added.iter().enumerate() {
             if !added.get(index).copied().unwrap_or(false)
                 || new_to_old.get(index).copied().flatten().is_some()
             {
                 continue;
             }
+
             let after = (0..index)
                 .rev()
                 .find_map(|previous| {
@@ -70,6 +77,7 @@ impl FallbackEdit {
                 text: text.clone(),
             });
         }
+
         edits
     }
 }
@@ -82,11 +90,14 @@ pub(super) fn classify_fallback_group(
     new: &FileSyntax,
 ) -> Vec<Change> {
     let edits = decide_heuristics(group, old, new);
+
     if edits.is_empty() {
         return Vec::new();
     }
+
     let old_lines = LineRanges::new(old_source);
     let mut changes = Vec::new();
+
     for edit in edits {
         match edit {
             FallbackEdit::Remove { line } => {
@@ -106,9 +117,11 @@ pub(super) fn classify_fallback_group(
                 let Some(range) = old_lines.ranges.get(line.saturating_sub(1)) else {
                     continue;
                 };
+
                 if old_source[range.clone()] == text {
                     continue;
                 }
+
                 changes.push(Change {
                     kind: ChangeKind::Line,
                     old_span: range.clone(),
@@ -134,6 +147,7 @@ pub(super) fn classify_fallback_group(
             }
         }
     }
+
     let _ = new_source;
     normalize_changes(changes)
 }
@@ -178,10 +192,12 @@ impl<'a> Heuristics<'a> {
 
     fn decide_all(&mut self) -> Vec<bool> {
         let mut added = Vec::with_capacity(self.group.added.len());
+
         for (index, text) in self.group.added.iter().enumerate() {
             let new_index = (self.group.new_start + index).saturating_sub(1);
             added.push(self.accept_added(index, text, new_index));
         }
+
         added
     }
 
@@ -189,15 +205,19 @@ impl<'a> Heuristics<'a> {
         if text.trim().is_empty() {
             return self.empty_accepted(index);
         }
+
         let Some(new_line) = self.new.lines.get(new_index) else {
             return false;
         };
+
         if new_line.whole {
             return true;
         }
+
         if new_line.signature.is_some() && new_line.has_mechanical() {
             return self.signature_accepted(index, new_index, new_line);
         }
+
         if let Some(old_position) = self.new_to_old[index]
             && let Some(old_line) = self.old.lines.get(
                 self.group
@@ -207,25 +227,32 @@ impl<'a> Heuristics<'a> {
             )
         {
             let mut accepted = pair_accepts(old_line, new_line, MechanicalChanges::Forbidden);
+
             if !accepted && self.group_call && old_line.text.trim() == new_line.text.trim() {
                 accepted = true;
             }
+
             if accepted {
                 if new_line.call_start || new_line.call_end {
                     self.group_call = true;
                 }
+
                 self.open_call = new_line.call_end;
             }
+
             return accepted;
         }
+
         let continuation = new_line.call_start && argument_line(new_line);
         let in_existing_call =
             self.open_call || (self.group.removed.is_empty() && self.anchor_call);
+
         if continuation && in_existing_call {
             self.group_call = true;
             self.open_call = new_line.call_end;
             return true;
         }
+
         false
     }
 
@@ -303,16 +330,19 @@ fn decide_heuristics(group: &Group, old: &FileSyntax, new: &FileSyntax) -> Vec<F
 
 fn inside_call(line: &SyntaxLine, index: usize) -> bool {
     let mut depth = line.paren_depth.cast_signed();
+
     for (at, ch) in line.text.chars().take(index).enumerate() {
         if line.cells.get(at) != Some(&CellKind::Code) {
             continue;
         }
+
         match ch {
             '(' => depth += 1,
             ')' => depth -= 1,
             _ => {}
         }
     }
+
     depth > 0
 }
 
@@ -334,9 +364,11 @@ fn field_char(line: &SyntaxLine, index: usize, ch: char) -> bool {
     if ch == '.' {
         return true;
     }
+
     if ch.is_ascii_digit() {
         return digit_in_identifier(&line.text, index) || inside_string(line, index);
     }
+
     ch.is_alphanumeric() || matches!(ch, '_' | '$')
 }
 
@@ -346,12 +378,15 @@ fn argument_char(line: &SyntaxLine, index: usize, ch: char) -> bool {
             || inside_call(line, index)
             || inside_string(line, index);
     }
+
     if ch.is_alphanumeric() || matches!(ch, '_' | '$') {
         return inside_call(line, index);
     }
+
     if ch == '(' {
         return true;
     }
+
     matches!(
         ch,
         '.' | ',' | '\'' | '"' | '`' | ':' | '#' | '@' | '/' | ' ' | '&' | '(' | ')' | '[' | ']'
@@ -371,6 +406,7 @@ fn pair_accepts(old: &SyntaxLine, new: &SyntaxLine, mechanical: MechanicalChange
     if has_unscoped_identifier_rename(old, new) {
         return false;
     }
+
     let mechanical = matches!(mechanical, MechanicalChanges::Allowed);
     char_changes(&old.text, &new.text).is_some_and(|changes| {
         changes.into_iter().all(|change| {
@@ -392,23 +428,28 @@ fn pair_accepts(old: &SyntaxLine, new: &SyntaxLine, mechanical: MechanicalChange
 fn has_unscoped_identifier_rename(old: &SyntaxLine, new: &SyntaxLine) -> bool {
     let (old_skeleton, old_identifiers) = line_spelling(&old.text);
     let (new_skeleton, new_identifiers) = line_spelling(&new.text);
+
     if old_skeleton != new_skeleton || old_identifiers.len() != new_identifiers.len() {
         return false;
     }
+
     for ((old_name, old_at), (new_name, new_at)) in old_identifiers.iter().zip(&new_identifiers) {
         if old_name == new_name {
             continue;
         }
+
         let allowed = inside_call(old, *old_at)
             || inside_call(new, *new_at)
             || char_before(&old.text, *old_at) == Some('.')
             || char_before(&new.text, *new_at) == Some('.')
             || followed_by_call(&old.text, *old_at, old_name.chars().count())
             || followed_by_call(&new.text, *new_at, new_name.chars().count());
+
         if !allowed {
             return true;
         }
     }
+
     false
 }
 

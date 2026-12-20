@@ -56,6 +56,7 @@ pub(super) struct UnignoreArgs {
     #[arg(long, help = "Change the project goh.toml instead of the global one")]
     pub(crate) project: bool,
 }
+
 pub(super) fn command_ignore(args: &IgnoreArgs, app: &AppPaths) -> Result<(), AppError> {
     if args.list {
         return list(app);
@@ -82,6 +83,7 @@ pub(super) fn command_ignore(args: &IgnoreArgs, app: &AppPaths) -> Result<(), Ap
     } else {
         println!("[goh] ignored {} for {key}", names(&checks));
     }
+
     println!("[goh] config: {}", path.display());
 
     Ok(())
@@ -115,6 +117,7 @@ pub(super) fn command_unignore(args: &UnignoreArgs, app: &AppPaths) -> Result<()
             names(&left)
         );
     }
+
     println!("[goh] config: {}", path.display());
 
     Ok(())
@@ -129,6 +132,7 @@ fn block(path: &Path, doc: &DocumentMut) {
     };
 
     let disabled = hooks.get("disabled").map_or_default(values);
+
     if !disabled.is_empty() {
         println!("  every repository: {}", disabled.join(", "));
     }
@@ -158,9 +162,11 @@ fn list(app: &AppPaths) -> Result<(), AppError> {
 
     if let Ok(root) = repo_root() {
         let project = root.join(CONFIG_FILE);
+
         if project.is_file() {
             block(&project, &read_doc(&project)?);
         }
+
         println!("[goh] current repo: {}", hooks::repo_key(&root));
     } else {
         let cwd = std::env::current_dir()?;

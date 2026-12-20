@@ -12,6 +12,7 @@ enum LexState {
 
 fn raw_string_prefix(chars: &[char], at: usize) -> Option<(usize, usize)> {
     let mut position = at;
+
     if chars.get(position) == Some(&'b') && chars.get(position + 1) == Some(&'r') {
         position += 2;
     } else if chars.get(position) == Some(&'r') {
@@ -19,28 +20,35 @@ fn raw_string_prefix(chars: &[char], at: usize) -> Option<(usize, usize)> {
     } else {
         return None;
     }
+
     let mut hashes = 0usize;
+
     while chars.get(position) == Some(&'#') {
         hashes += 1;
         position += 1;
     }
+
     (chars.get(position) == Some(&'"')).then_some((position + 1 - at, hashes))
 }
 
 fn char_literal_len(chars: &[char], at: usize) -> Option<usize> {
     let mut position = at + 1;
+
     if chars.get(position) == Some(&'\\') {
         position += 2;
+
         if chars.get(position.saturating_sub(1)) == Some(&'u') && chars.get(position) == Some(&'{')
         {
             while position < chars.len() && chars[position] != '}' {
                 position += 1;
             }
+
             position += 1;
         }
     } else {
         position += 1;
     }
+
     (chars.get(position) == Some(&'\'')).then_some(position + 1 - at)
 }
 
@@ -54,6 +62,7 @@ fn raw_string_close(chars: &[char], index: usize, hashes: usize) -> Option<usize
     if chars[index] != '"' {
         return None;
     }
+
     let closed = (1..=hashes).all(|offset| chars.get(index + offset) == Some(&'#'));
     closed.then_some(index + hashes + 1)
 }
@@ -73,12 +82,15 @@ impl RustLineLexer {
         let chars: Vec<char> = line.chars().collect();
         let mut cells = vec![CellKind::Code; chars.len()];
         let mut index = 0;
+
         while index < chars.len() {
             index = self.step(&chars, &mut cells, index);
         }
+
         if let LexState::Quoted { escaped, .. } = &mut self.state {
             *escaped = false;
         }
+
         cells
     }
 
@@ -86,19 +98,24 @@ impl RustLineLexer {
         match &mut self.state {
             LexState::BlockComment(depth) => {
                 cells[index] = CellKind::Comment;
+
                 if chars[index] == '/' && chars.get(index + 1) == Some(&'*') {
                     *depth += 1;
                     mark_comment(cells, index + 1);
                     return index + 2;
                 }
+
                 if chars[index] == '*' && chars.get(index + 1) == Some(&'/') {
                     *depth -= 1;
                     mark_comment(cells, index + 1);
+
                     if *depth == 0 {
                         self.state = LexState::Normal;
                     }
+
                     return index + 2;
                 }
+
                 index + 1
             }
             LexState::Quoted {
@@ -107,6 +124,7 @@ impl RustLineLexer {
                 raw_hashes,
             } => {
                 cells[index] = CellKind::String;
+
                 if let Some(hashes) = *raw_hashes {
                     if let Some(next) = raw_string_close(chars, index, hashes) {
                         for offset in 1..=hashes {
@@ -114,9 +132,11 @@ impl RustLineLexer {
                                 *cell = CellKind::String;
                             }
                         }
+
                         self.state = LexState::Normal;
                         return next;
                     }
+
                     index + 1
                 } else if *escaped {
                     *escaped = false;
@@ -133,26 +153,32 @@ impl RustLineLexer {
             }
             LexState::Normal => {
                 let ch = chars[index];
+
                 if ch == '/' && chars.get(index + 1) == Some(&'/') {
                     for cell in &mut cells[index..] {
                         *cell = CellKind::Comment;
                     }
+
                     return chars.len();
                 }
+
                 if ch == '/' && chars.get(index + 1) == Some(&'*') {
                     cells[index] = CellKind::Comment;
                     cells[index + 1] = CellKind::Comment;
                     self.state = LexState::BlockComment(1);
                     return index + 2;
                 }
+
                 let previous_is_ident =
                     index > 0 && (chars[index - 1].is_alphanumeric() || chars[index - 1] == '_');
+
                 if !previous_is_ident
                     && let Some((prefix_len, hashes)) = raw_string_prefix(chars, index)
                 {
                     for cell in &mut cells[index..index + prefix_len] {
                         *cell = CellKind::String;
                     }
+
                     self.state = LexState::Quoted {
                         quote: '"',
                         escaped: false,
@@ -160,6 +186,7 @@ impl RustLineLexer {
                     };
                     return index + prefix_len;
                 }
+
                 if ch == '"' {
                     cells[index] = CellKind::String;
                     self.state = LexState::Quoted {
@@ -169,15 +196,19 @@ impl RustLineLexer {
                     };
                     return index + 1;
                 }
+
                 if ch == '\'' {
                     if let Some(length) = char_literal_len(chars, index) {
                         for cell in &mut cells[index..index + length] {
                             *cell = CellKind::String;
                         }
+
                         return index + length;
                     }
+
                     return index + 1;
                 }
+
                 index + 1
             }
         }

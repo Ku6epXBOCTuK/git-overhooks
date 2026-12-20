@@ -58,9 +58,11 @@ pub(super) fn clear_previous_at(config: &Path) -> Result<(), AppError> {
         .and_then(|item| item.as_table_mut())
     {
         table.remove("previous");
+
         if table.iter().next().is_none() {
             document.as_table_mut().remove("hooks_path");
         }
+
         fs::write(config, document.to_string())?;
     }
 

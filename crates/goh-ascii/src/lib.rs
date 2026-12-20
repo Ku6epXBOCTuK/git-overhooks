@@ -68,6 +68,7 @@ fn paren_args(tokens: &[Tok], open: usize) -> Option<(Vec<usize>, usize)> {
             Tok::Punct('(') => depth += 1,
             Tok::Punct(')') => {
                 depth -= 1;
+
                 if depth == 0 {
                     return Some((direct, index + 1));
                 }
@@ -142,12 +143,14 @@ fn snippet(text: &str) -> String {
     if text.chars().count() <= SNIPPET_MAX {
         return text.to_string();
     }
+
     let cut: String = text.chars().take(SNIPPET_MAX).collect();
     format!("{cut}...")
 }
 
 fn describe(finding: &Finding) -> String {
     let text = snippet(&finding.text);
+
     match finding.kind {
         Kind::Title => format!("non-ascii characters in the test title: \"{text}\""),
         Kind::Assert => format!("non-ascii characters in the assert message: \"{text}\""),
@@ -156,6 +159,7 @@ fn describe(finding: &Finding) -> String {
 
 pub fn print_report(report: &Report) {
     let issues = report.findings.len() + report.broken_encoding.len();
+
     if issues == 0 {
         println!("[goh] ascii: ok");
     } else {
@@ -167,9 +171,11 @@ pub fn print_report(report: &Report) {
                 describe(finding)
             );
         }
+
         for file in &report.broken_encoding {
             println!("[goh] {file}: not valid UTF-8, skipped (broken encoding? re-save as UTF-8)");
         }
+
         println!("[goh] {issues} issue(s) found");
     }
 

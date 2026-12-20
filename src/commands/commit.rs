@@ -62,18 +62,23 @@ pub(super) fn command_commit(args: &CommitArgs) -> Result<(), AppError> {
     let paths = RepoPaths::discover()?;
 
     let mut git_args = vec!["commit"];
+
     if args.amend {
         git_args.push("--amend");
     }
+
     if args.no_edit {
         git_args.push("--no-edit");
     }
+
     git_args.extend(["-m", &subject]);
 
     let status = git_status(&paths.root, &git_args)?;
+
     if !status.success() {
         return Err(AppError::CommitFailed(FailureCode::from_status(status)));
     }
+
     Ok(())
 }
 

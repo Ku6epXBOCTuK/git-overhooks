@@ -24,11 +24,13 @@ fn file_policy_routes_manifests_sources_markup_and_text() {
     ] {
         assert_eq!(FilePolicy::from_path(file), FilePolicy::WholeFile, "{file}");
     }
+
     for (language, extension) in Language::extensions() {
         let file = format!("web/app.{extension}");
         let expected = family(language).map_or(FilePolicy::Review, FilePolicy::Source);
         assert_eq!(FilePolicy::from_path(&file), expected, "{file}");
     }
+
     assert_eq!(FilePolicy::from_path("README.md"), FilePolicy::Review);
     assert_eq!(FilePolicy::from_path("config.toml"), FilePolicy::Review);
 }

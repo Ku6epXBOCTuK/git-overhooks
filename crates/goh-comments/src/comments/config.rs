@@ -172,6 +172,7 @@ impl Keyword {
         if self.language.is_some_and(|only| only != language) {
             return false;
         }
+
         fold(&self.canonical) == folded || self.aliases.iter().any(|alias| fold(alias) == folded)
     }
 }
@@ -260,6 +261,7 @@ impl CommentConfig {
             let pattern = doc_pattern(raw);
             !pattern.is_empty() && pattern_matches_path(pattern, file)
         });
+
         if allowed {
             PlainDocs::Allowed
         } else {
@@ -269,9 +271,11 @@ impl CommentConfig {
 
     pub(crate) fn canonical_keyword(&self, word: &str, language: Language) -> Option<String> {
         let folded = fold(word);
+
         if folded.is_empty() {
             return None;
         }
+
         self.keywords
             .iter()
             .find(|keyword| keyword.matches(&folded, language))

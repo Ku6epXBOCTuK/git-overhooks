@@ -58,9 +58,11 @@ pub(crate) fn source_lines(source: &str) -> Vec<SourceLine> {
     while index < bytes.len() {
         if bytes[index] == b'\n' {
             let mut text_end = index;
+
             if text_end > start && bytes[text_end - 1] == b'\r' {
                 text_end -= 1;
             }
+
             lines.push(SourceLine {
                 start,
                 text_end,
@@ -68,6 +70,7 @@ pub(crate) fn source_lines(source: &str) -> Vec<SourceLine> {
             });
             start = index + 1;
         }
+
         index += 1;
     }
 

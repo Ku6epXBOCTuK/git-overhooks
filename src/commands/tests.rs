@@ -25,9 +25,11 @@ fn help_names_come_from_the_builtin_table() {
         .unwrap()
         .render_long_help()
         .to_string();
+
     for builtin in Builtin::ALL {
         assert!(ignore.contains(builtin.name()), "{ignore}");
     }
+
     for removed in ["comments", "ascii"] {
         assert!(
             Cli::command().find_subcommand(removed).is_none(),
@@ -52,6 +54,7 @@ fn run_help_describes_manual_execution() {
     assert!(help.contains("ARGUMENTS"), "{help}");
     assert!(help.contains("SOURCES"), "{help}");
     assert!(help.contains("HOOKS"), "{help}");
+
     for row in sources::help_rows().lines() {
         assert!(help.contains(row.trim()), "{help}");
     }
@@ -116,6 +119,7 @@ fn fix_perms_takes_an_optional_path() {
     assert!(matches!(cli.command, Commands::FixPerms(args) if args.path.is_none()));
 
     let cli = Cli::try_parse_from(["goh", "fix-perms", "hooks"]).unwrap();
+
     match cli.command {
         Commands::FixPerms(args) => {
             assert_eq!(args.path, Some(std::path::PathBuf::from("hooks")));
@@ -127,12 +131,14 @@ fn fix_perms_takes_an_optional_path() {
 #[test]
 fn auto_takes_dry_run() {
     let cli = Cli::try_parse_from(["goh", "auto"]).unwrap();
+
     match cli.command {
         Commands::Auto(args) => assert!(!args.dry_run),
         _ => panic!("auto must be a command"),
     }
 
     let cli = Cli::try_parse_from(["goh", "auto", "--dry-run"]).unwrap();
+
     match cli.command {
         Commands::Auto(args) => assert!(args.dry_run),
         _ => panic!("auto must accept --dry-run"),
@@ -172,6 +178,7 @@ fn auto_help_explains_deletions_replacements_and_imports() {
 #[test]
 fn commit_takes_type_message_and_scope() {
     let cli = Cli::try_parse_from(["goh", "commit", "docs", "meant"]).unwrap();
+
     match cli.command {
         Commands::Commit(args) => {
             assert_eq!(args.commit_type.as_str(), "docs");
@@ -182,6 +189,7 @@ fn commit_takes_type_message_and_scope() {
     }
 
     let cli = Cli::try_parse_from(["goh", "commit", "fix", "bug", "parser"]).unwrap();
+
     match cli.command {
         Commands::Commit(args) => {
             assert_eq!(args.commit_type.as_str(), "fix");
@@ -195,6 +203,7 @@ fn commit_takes_type_message_and_scope() {
 #[test]
 fn commit_accepts_amend_and_no_edit() {
     let cli = Cli::try_parse_from(["goh", "commit", "fix", "bug", "--amend", "--no-edit"]).unwrap();
+
     match cli.command {
         Commands::Commit(args) => {
             assert!(args.amend);

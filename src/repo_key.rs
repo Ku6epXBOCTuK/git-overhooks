@@ -20,6 +20,7 @@ pub(crate) fn normalize_key(raw: &str) -> String {
     let raw = raw.trim();
     normalize_remote(raw).unwrap_or_else(|| {
         let path = Path::new(raw);
+
         if raw.contains('/') || raw.contains('\\') {
             path_key(path)
         } else {
@@ -37,14 +38,17 @@ pub(crate) fn normalize_remote(raw: &str) -> Option<String> {
 
     if !raw.contains("://") {
         let (host, path) = raw.split_once(':')?;
+
         if !host.contains('@') {
             return None;
         }
+
         let host = host.rsplit('@').next().unwrap_or(host);
         return join_key(host, path);
     }
 
     let (scheme, rest) = raw.split_once("://")?;
+
     if scheme.eq_ignore_ascii_case("file") {
         return None;
     }
@@ -62,6 +66,7 @@ pub(crate) fn token_key(raw: &str) -> Option<String> {
 
 fn canonical_key(raw: &str) -> Option<String> {
     let raw = raw.trim().trim_end_matches('/');
+
     if raw.is_empty()
         || raw.contains("://")
         || raw.contains('\\')
@@ -73,27 +78,33 @@ fn canonical_key(raw: &str) -> Option<String> {
 
     let (host, path) = raw.split_once('/')?;
     let path = path.trim_matches('/');
+
     if host.is_empty() || path.is_empty() {
         return None;
     }
+
     if !host
         .chars()
         .all(|character| character.is_ascii_alphanumeric() || matches!(character, '.' | '-' | '_'))
     {
         return None;
     }
+
     if host.starts_with('.') || host.starts_with('-') || host.ends_with('.') || host.ends_with('-')
     {
         return None;
     }
+
     Some(format!("{host}/{path}"))
 }
 
 fn join_key(host: &str, path: &str) -> Option<String> {
     let path = path.trim_matches('/');
+
     if host.is_empty() || path.is_empty() {
         return None;
     }
+
     Some(format!("{}/{}", host.to_ascii_lowercase(), path))
 }
 

@@ -174,6 +174,7 @@ impl Ignores {
         }
 
         let mut ignored = false;
+
         for pattern in &self.patterns {
             if pattern_matches_path(&pattern.text, &path) {
                 ignored = !pattern.negated;
@@ -190,14 +191,17 @@ fn read_patterns(path: &Path, negation: Negation) -> Option<Vec<Pattern>> {
         .lines()
         .filter_map(|line| normalize(line, negation))
         .collect();
+
     if patterns.is_empty() {
         return None;
     }
+
     Some(patterns)
 }
 
 fn normalize(raw: &str, negation: Negation) -> Option<Pattern> {
     let line = raw.trim();
+
     if line.is_empty() || line.starts_with('#') {
         return None;
     }
@@ -210,6 +214,7 @@ fn normalize(raw: &str, negation: Negation) -> Option<Pattern> {
 
     let line = line.trim_end_matches('/');
     let line = line.strip_suffix("/**").unwrap_or(line);
+
     if line.is_empty() {
         return None;
     }
@@ -238,8 +243,10 @@ pub fn pattern_matches_path(pattern: &str, path: &str) -> bool {
     }
 
     let mut current = path;
+
     while let Some(index) = current.rfind('/') {
         current = &current[..index];
+
         if pattern_matches(pattern, current) {
             return true;
         }
@@ -254,6 +261,7 @@ fn pattern_matches(pattern: &str, path: &str) -> bool {
 
     if !anchored {
         let name = path.rsplit('/').next().unwrap_or(path);
+
         if glob_match(pattern, name) {
             return true;
         }
@@ -287,23 +295,28 @@ fn matches_from(pattern: &[char], text: &[char]) -> bool {
             } else {
                 rest
             };
+
             if matches_from(next, text) {
                 return true;
             }
+
             for index in 1..=text.len() {
                 if matches_from(next, &text[index..]) {
                     return true;
                 }
             }
+
             false
         }
         '*' => {
             let rest = &pattern[1..];
+
             for index in 0..=text.len() {
                 if matches_from(rest, &text[index..]) {
                     return true;
                 }
             }
+
             false
         }
         '?' => !text.is_empty() && matches_from(&pattern[1..], &text[1..]),

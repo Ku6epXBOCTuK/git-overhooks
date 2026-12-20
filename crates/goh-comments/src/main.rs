@@ -126,6 +126,7 @@ mod tests {
     fn help_lists_every_checked_extension() {
         let help = help();
         let tokens: Vec<&str> = help.split_whitespace().collect();
+
         for (_, extension) in goh_core::Language::extensions() {
             assert!(
                 tokens.contains(&extension),

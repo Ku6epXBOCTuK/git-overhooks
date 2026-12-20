@@ -54,10 +54,12 @@ pub(crate) fn run(
     info!("Hook: {hook}");
 
     let steps = collect_steps(paths, hook, app)?;
+
     if steps.is_empty() {
         info!("no scripts for hook: {hook}");
         return Ok(());
     }
+
     if paths.root.is_none() {
         warn_user("no git repository: only global scripts are run");
     }
@@ -70,6 +72,7 @@ pub(crate) fn run(
                     warn_user(format!("{}: ignored", builtin.name()));
                     continue;
                 }
+
                 match builtin {
                     Builtin::Check(check) => check.run(&repo.root, app)?,
                     Builtin::Action(action) => {
@@ -225,6 +228,7 @@ mod tests {
         let local = fixture.base.join("local").join(REPO_HOOKS_DIR);
         let project = root.join(REPO_HOOKS_DIR);
         let native = fixture.base.join("git-hooks");
+
         for dir in [
             hook_dir(&local, "pre-push"),
             hook_dir(&project, "pre-push"),
@@ -234,6 +238,7 @@ mod tests {
         ] {
             fs::create_dir_all(dir).unwrap();
         }
+
         fixture.script(&hook_dir(&local, "pre-push"), "00-local.sh", "local");
         fixture.script(&hook_dir(&project, "pre-push"), "00-project.sh", "project");
         fixture.script(&root.join(".husky"), "pre-push", "husky");

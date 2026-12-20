@@ -4,14 +4,17 @@ fn rust_code_indent(raw: &str) -> usize {
     let mut chars = raw.chars().peekable();
     let mut indent: usize = 0;
     let mut star = false;
+
     while let Some(ch) = chars.peek().copied() {
         match ch {
             ' ' => indent += 1,
             '*' if !star => star = true,
             _ => break,
         }
+
         chars.next();
     }
+
     if star {
         indent.saturating_sub(1)
     } else {
@@ -41,9 +44,11 @@ pub(crate) fn rust_signal(contents: &[String]) -> Option<Signal> {
         if line.starts_with('#') && line.len() > 1 {
             return Some(Signal::Tag);
         }
+
         if line.starts_with("```") || line.starts_with("    ") || rust_code_indent(raw) >= 4 {
             return Some(Signal::Code);
         }
+
         if line.contains("](")
             || line.contains("][")
             || line.contains("`]")
@@ -51,13 +56,16 @@ pub(crate) fn rust_signal(contents: &[String]) -> Option<Signal> {
         {
             return Some(Signal::Link);
         }
+
         if is_rust_param_line(line) {
             return Some(Signal::Tag);
         }
+
         if line.contains('`') {
             return Some(Signal::Code);
         }
     }
+
     None
 }
 
@@ -82,22 +90,28 @@ fn is_rust_field_signature(rest: &str) -> bool {
     let Some(first) = bytes.first() else {
         return false;
     };
+
     if !(first.is_ascii_alphabetic() || *first == b'_') {
         return false;
     }
+
     let mut index = 1;
+
     while bytes
         .get(index)
         .is_some_and(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_'))
     {
         index += 1;
     }
+
     while bytes.get(index) == Some(&b'?') {
         index += 1;
     }
+
     while bytes.get(index) == Some(&b' ') {
         index += 1;
     }
+
     bytes.get(index) == Some(&b':')
 }
 
@@ -121,11 +135,13 @@ pub(super) fn is_public_rust_declaration(line: Option<&str>) -> bool {
 
     let tokens: Vec<&str> = rest.split_whitespace().collect();
     let mut index = 0;
+
     while tokens
         .get(index)
         .is_some_and(|token| RUST_PREFIXES.contains(token))
     {
         index += 1;
+
         if tokens
             .get(index)
             .is_some_and(|token| token.starts_with('"'))
@@ -133,6 +149,7 @@ pub(super) fn is_public_rust_declaration(line: Option<&str>) -> bool {
             index += 1;
         }
     }
+
     is_rust_field_signature(rest)
         || tokens
             .get(index)

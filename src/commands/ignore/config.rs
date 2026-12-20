@@ -20,6 +20,7 @@ pub(super) enum TargetKind {
     Repository,
     Folder,
 }
+
 pub(super) fn config_path(scope: ConfigScope, app: &AppPaths) -> Result<PathBuf, AppError> {
     match scope {
         ConfigScope::Project => Ok(repo_root()?.join(CONFIG_FILE)),
@@ -34,9 +35,11 @@ pub(super) fn target(repo: Option<&str>, kind: TargetKind) -> Result<String, App
 
     if let Some(repo) = repo {
         let repo = repo.trim();
+
         if repo.is_empty() {
             return Err(AppError::Unknown("empty --repo value".to_string()));
         }
+
         return Ok(hooks::normalize_key(repo));
     }
 
@@ -60,6 +63,7 @@ pub(super) fn parse_checks(names: &[String]) -> Result<Vec<Builtin>, AppError> {
                 hooks::expected()
             ))
         })?;
+
         if !checks.contains(&check) {
             checks.push(check);
         }
@@ -141,9 +145,11 @@ fn write_entry(
     checks: &[String],
 ) -> Result<(), AppError> {
     let mut array = Array::new();
+
     for check in checks {
         array.push(check.as_str());
     }
+
     repos_table(doc, path)?.insert(key, Item::Value(Value::Array(array)));
     Ok(())
 }
@@ -174,6 +180,7 @@ pub(crate) fn ignore_in(path: &Path, key: &str, checks: &[Builtin]) -> Result<()
         .iter()
         .map(|check| check.name().to_string())
         .collect();
+
     if added.is_empty() {
         added.push(WILDCARD.to_string());
     }
@@ -230,6 +237,7 @@ pub(crate) fn unignore_in(
         if let Some(repos) = existing_repos(&mut doc) {
             repos.remove(key);
         }
+
         cleanup(&mut doc);
         save_doc(path, &doc)?;
         return Ok(Vec::new());

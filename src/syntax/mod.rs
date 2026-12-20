@@ -59,6 +59,7 @@ impl SourceAnalysis {
                         diff: SyntaxDiff::new(old, new, old_model, new_model),
                     };
                 }
+
                 Self::Fallback {
                     old: lines::rust::parse(old),
                     new: lines::rust::parse(new),
@@ -72,6 +73,7 @@ impl SourceAnalysis {
                         diff: SyntaxDiff::new(old, new, old_model, new_model),
                     };
                 }
+
                 Self::Fallback {
                     old: lines::script::parse(old),
                     new: lines::script::parse(new),

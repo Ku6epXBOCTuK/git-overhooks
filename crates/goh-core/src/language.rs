@@ -90,6 +90,7 @@ mod tests {
     #[test]
     fn recognizes_every_supported_extension() {
         let mut seen = BTreeSet::new();
+
         for (expected, extension) in Language::extensions() {
             assert!(seen.insert(extension), "duplicate extension: {extension}");
             let path = format!("file.{}", extension.to_ascii_uppercase());

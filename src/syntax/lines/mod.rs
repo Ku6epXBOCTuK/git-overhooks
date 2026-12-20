@@ -59,26 +59,33 @@ pub(super) fn comment_ranges(
 ) -> Vec<std::ops::Range<usize>> {
     let mut ranges = Vec::new();
     let mut line_start = 0usize;
+
     for (line, line_cells) in lines.iter().zip(cells) {
         let mut byte = line_start;
         let mut run_start: Option<usize> = None;
+
         for (ch, cell) in line.chars().zip(line_cells) {
             let is_comment = *cell == CellKind::Comment;
+
             if is_comment && run_start.is_none() {
                 run_start = Some(byte);
             } else if !is_comment && let Some(start) = run_start.take() {
                 ranges.push(start..byte);
             }
+
             byte += ch.len_utf8();
         }
+
         if let Some(start) = run_start {
             ranges.push(start..byte);
         }
+
         let next = source[line_start..]
             .find('\n')
             .map_or(source.len(), |offset| line_start + offset + 1);
         line_start = next;
     }
+
     ranges
 }
 
@@ -117,10 +124,12 @@ pub(super) fn build_lines(lines_text: Vec<String>, cells: Vec<Vec<CellKind>>) ->
 
 pub(super) fn mark_calls(lines: &mut [SyntaxLine], code: &[String], non_call: &[&str]) {
     let mut stack: Vec<bool> = Vec::new();
+
     for (index, line) in lines.iter_mut().enumerate() {
         line.paren_depth = stack.len();
         line.call_start = stack.iter().any(|call| *call);
         let chars: Vec<char> = code[index].chars().collect();
+
         for (at, ch) in chars.iter().enumerate() {
             match ch {
                 '(' => stack.push(paren_opens_call(&chars, at, non_call)),
@@ -130,30 +139,38 @@ pub(super) fn mark_calls(lines: &mut [SyntaxLine], code: &[String], non_call: &[
                 _ => {}
             }
         }
+
         line.call_end = stack.iter().any(|call| *call);
     }
 }
 
 fn paren_opens_call(chars: &[char], at: usize, non_call: &[&str]) -> bool {
     let mut position = at;
+
     while position > 0 && chars[position - 1].is_whitespace() {
         position -= 1;
     }
+
     if position == 0 {
         return false;
     }
+
     let previous = chars[position - 1];
+
     if previous.is_alphanumeric() || matches!(previous, '_' | '$') {
         let end = position;
         let mut start = position;
+
         while start > 0
             && (chars[start - 1].is_alphanumeric() || matches!(chars[start - 1], '_' | '$'))
         {
             start -= 1;
         }
+
         let word: String = chars[start..end].iter().collect();
         return !non_call.contains(&word.as_str());
     }
+
     matches!(previous, ')' | ']' | '>' | '!' | '?')
 }
 
@@ -168,11 +185,13 @@ pub(super) fn scan_signature(
     let mut paren = 0isize;
     let mut bracket = 0isize;
     let mut line_index = start;
+
     loop {
         let chars: Vec<char> = lines[line_index].text.chars().collect();
         let code_chars: Vec<char> = code[line_index].chars().collect();
         let mut ended = false;
         let mut char_index = 0;
+
         while char_index < chars.len() {
             let is_code = lines[line_index]
                 .cells
@@ -180,6 +199,7 @@ pub(super) fn scan_signature(
                 .is_none_or(|cell| *cell == CellKind::Code);
             let ch = code_chars.get(char_index).copied().unwrap_or(' ');
             lines[line_index].mechanical[char_index] = true;
+
             if is_code {
                 if arrow
                     && paren <= 0
@@ -190,9 +210,11 @@ pub(super) fn scan_signature(
                     if let Some(value) = lines[line_index].mechanical.get_mut(char_index + 1) {
                         *value = true;
                     }
+
                     ended = true;
                     break;
                 }
+
                 match ch {
                     '(' => paren += 1,
                     ')' => paren -= 1,
@@ -205,13 +227,18 @@ pub(super) fn scan_signature(
                     _ => {}
                 }
             }
+
             char_index += 1;
         }
+
         lines[line_index].signature = Some(signature);
+
         if ended {
             return line_index;
         }
+
         line_index += 1;
+
         if line_index >= lines.len() {
             return lines.len().saturating_sub(1);
         }

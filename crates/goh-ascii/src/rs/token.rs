@@ -12,6 +12,7 @@ pub(super) fn tokenize(source: &str) -> Vec<Tok> {
 
     while index < chars.len() {
         let ch = chars[index];
+
         match ch {
             '\n' => {
                 line += 1;
@@ -28,6 +29,7 @@ pub(super) fn tokenize(source: &str) -> Vec<Tok> {
                 // searched.
                 let mut depth = 1usize;
                 index += 2;
+
                 while index < chars.len() && depth > 0 {
                     match (chars[index], chars.get(index + 1)) {
                         ('/', Some('*')) => {
@@ -42,6 +44,7 @@ pub(super) fn tokenize(source: &str) -> Vec<Tok> {
                             if chars[index] == '\n' {
                                 line += 1;
                             }
+
                             index += 1;
                         }
                     }
@@ -68,10 +71,13 @@ pub(super) fn tokenize(source: &str) -> Vec<Tok> {
                 if c == 'r' && chars.get(index + 1) == Some(&'#') {
                     index += 2;
                 }
+
                 let start = index;
+
                 while index < chars.len() && is_ident_char(chars[index]) {
                     index += 1;
                 }
+
                 tokens.push(Tok::Ident {
                     text: chars[start..index].iter().collect(),
                     line,
@@ -89,18 +95,23 @@ pub(super) fn tokenize(source: &str) -> Vec<Tok> {
 
 fn raw_string_start(chars: &[char], index: usize) -> Option<(usize, usize)> {
     let mut cursor = index;
+
     if chars.get(cursor) == Some(&'b') {
         cursor += 1;
     }
+
     if chars.get(cursor) != Some(&'r') {
         return None;
     }
+
     cursor += 1;
 
     let hashes_start = cursor;
+
     while chars.get(cursor) == Some(&'#') {
         cursor += 1;
     }
+
     if chars.get(cursor) != Some(&'"') {
         return None;
     }
@@ -115,14 +126,17 @@ fn double_quoted(chars: &[char], start: usize, start_line: usize) -> (String, us
 
     while cursor < chars.len() {
         let ch = chars[cursor];
+
         match ch {
             '\\' => {
                 text.push(ch);
                 cursor += 1;
+
                 if cursor < chars.len() {
                     if chars[cursor] == '\n' {
                         line += 1;
                     }
+
                     text.push(chars[cursor]);
                     cursor += 1;
                 }
@@ -135,6 +149,7 @@ fn double_quoted(chars: &[char], start: usize, start_line: usize) -> (String, us
                 if c == '\n' {
                     line += 1;
                 }
+
                 text.push(c);
                 cursor += 1;
             }
@@ -156,15 +171,18 @@ fn raw_quoted(
 
     while cursor < chars.len() {
         let ch = chars[cursor];
+
         if ch == '"'
             && (cursor + 1..cursor + 1 + hashes).all(|offset| chars.get(offset) == Some(&'#'))
         {
             cursor += 1 + hashes;
             break;
         }
+
         if ch == '\n' {
             line += 1;
         }
+
         text.push(ch);
         cursor += 1;
     }
@@ -177,20 +195,26 @@ fn raw_quoted(
 fn apostrophe(chars: &[char], start: usize) -> usize {
     if chars.get(start + 1) == Some(&'\\') {
         let mut cursor = start + 1;
+
         while cursor < chars.len() {
             if chars[cursor] == '\\' {
                 cursor += 2;
                 continue;
             }
+
             cursor += 1;
+
             if chars.get(cursor - 1) == Some(&'\'') {
                 break;
             }
         }
+
         return cursor;
     }
+
     if chars.get(start + 2) == Some(&'\'') {
         return start + 3;
     }
+
     start + 1
 }

@@ -49,17 +49,21 @@ fn has_inline_link(line: &str) -> bool {
 
 fn has_type_brace(line: &str) -> bool {
     let mut rest = line;
+
     while let Some(start) = rest.find('{') {
         let after = &rest[start + 1..];
         let Some(end) = after.find('}') else {
             return false;
         };
         let inner = &after[..end];
+
         if inner.chars().any(|c| c.is_ascii_alphabetic()) {
             return true;
         }
+
         rest = &after[end + 1..];
     }
+
     false
 }
 
@@ -73,19 +77,24 @@ pub(crate) fn signal(contents: &[String]) -> Option<Signal> {
         if has_block_tag(line) {
             return Some(Signal::Tag);
         }
+
         if has_inline_link(line) {
             return Some(Signal::Link);
         }
+
         if line.contains("```") {
             return Some(Signal::Code);
         }
+
         if line.contains("http://") || line.contains("https://") || line.contains("](") {
             return Some(Signal::Link);
         }
+
         if has_type_brace(line) {
             return Some(Signal::Type);
         }
     }
+
     None
 }
 
@@ -141,6 +150,7 @@ fn strip_modifier(line: &str) -> Option<&str> {
 // `ts` type literal has; without the colon it is a statement, not a member.
 fn is_member_signature(line: &str) -> bool {
     let mut rest = line.trim_start();
+
     while let Some(stripped) = strip_modifier(rest) {
         rest = stripped.trim_start();
     }
@@ -149,21 +159,26 @@ fn is_member_signature(line: &str) -> bool {
     let Some(first) = bytes.first() else {
         return false;
     };
+
     if !(first.is_ascii_alphabetic() || *first == b'_' || *first == b'$') {
         return false;
     }
 
     let mut index = 1;
+
     while index < bytes.len()
         && (bytes[index].is_ascii_alphanumeric() || matches!(bytes[index], b'_' | b'$'))
     {
         index += 1;
     }
+
     while bytes.get(index) == Some(&b' ') {
         index += 1;
     }
+
     if matches!(bytes.get(index), Some(b'?' | b'!')) {
         index += 1;
+
         while bytes.get(index) == Some(&b' ') {
             index += 1;
         }

@@ -43,6 +43,7 @@ fn classify(bytes: Vec<u8>) -> Source {
     if looks_binary(&bytes) {
         return Source::Binary;
     }
+
     match String::from_utf8(bytes) {
         Ok(text) => Source::Text(text),
         Err(_) => Source::BrokenEncoding,
@@ -59,6 +60,7 @@ pub(crate) fn read_index_source(root: &Path, file: &str) -> Result<Source, Error
 // normal skip, any other IO error must fail the check.
 pub(crate) fn read_worktree_source(root: &Path, file: &str) -> Result<Option<Source>, Error> {
     let path = root.join(file);
+
     match std::fs::read(&path) {
         Ok(bytes) => Ok(Some(classify(bytes))),
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -79,6 +81,7 @@ fn looks_binary(bytes: &[u8]) -> bool {
         if byte == 0 {
             return true;
         }
+
         if !(0x09..=0x0d).contains(&byte) && (byte < 0x20 || byte == 0x7f) {
             control += 1;
         }
@@ -121,6 +124,7 @@ pub fn read_files<T>(
         if ignores.matches(file) {
             continue;
         }
+
         let path = root.join(file);
         let Some(language) = Language::from_path(&path) else {
             continue;
@@ -169,6 +173,7 @@ pub fn rewrite_files<T>(
         if ignores.matches(file) {
             continue;
         }
+
         let path = root.join(file);
         let Some(language) = Language::from_path(&path) else {
             continue;
@@ -218,10 +223,12 @@ mod tests {
     #[test]
     fn control_bytes_mean_binary() {
         let mut data = vec![b'x'; 4096];
+
         // NOTE: one percent of control bytes is enough, text never has them.
         for byte in data.iter_mut().step_by(97) {
             *byte = 0x01;
         }
+
         assert!(looks_binary(&data));
     }
 

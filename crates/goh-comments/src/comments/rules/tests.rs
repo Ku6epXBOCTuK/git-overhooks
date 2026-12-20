@@ -35,9 +35,11 @@ fn apply_edits(source: &str, outcome: &Outcome) -> String {
     let mut out = source.to_string();
     let mut edits = outcome.edits.clone();
     edits.sort_by_key(|edit| std::cmp::Reverse(edit.span.start));
+
     for edit in edits {
         out.replace_range(edit.span.start..edit.span.end, &edit.replacement);
     }
+
     out
 }
 
@@ -86,6 +88,7 @@ fn normalizes_variants() {
         ("// fix-me: x\n", "// FIXME: x\n"),
         ("// FixMe: x\n", "// FIXME: x\n"),
     ];
+
     for (source, expected) in cases {
         let (outcome, rendered) = outcome(source);
         assert!(outcome.actions.contains(&Action::Normalized), "{source}");

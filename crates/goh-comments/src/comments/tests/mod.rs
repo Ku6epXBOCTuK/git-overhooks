@@ -27,6 +27,7 @@ fn selection(
         Vec::new(),
         goh_core::ignore::Ignores::for_root(root, &crate::test_app("comments")),
     );
+
     match origin {
         goh_core::git_util::SourceOrigin::Index => file_set::Selection::Index(files),
         goh_core::git_util::SourceOrigin::Worktree => file_set::Selection::Worktree(files),

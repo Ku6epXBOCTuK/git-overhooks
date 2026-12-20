@@ -134,6 +134,7 @@ impl LineRanges {
         let bytes = source.as_bytes();
         let mut ranges = Vec::new();
         let mut start = 0usize;
+
         while start < bytes.len() {
             let end = bytes[start..]
                 .iter()
@@ -142,6 +143,7 @@ impl LineRanges {
             ranges.push(start..end);
             start = end + 1;
         }
+
         Self { ranges }
     }
 
@@ -160,6 +162,7 @@ impl LineRanges {
             let point = self.insertion_point(source.len(), start);
             return HunkSide::Boundary(point);
         }
+
         let first = start.saturating_sub(1);
         let last = (start + count - 2).min(self.ranges.len().saturating_sub(1));
         let Some(first_range) = self.ranges.get(first) else {
@@ -173,6 +176,7 @@ impl LineRanges {
         let Some(range) = self.ranges.get(line) else {
             return source.len();
         };
+
         if range.end < source.len() {
             range.end + 1
         } else {
@@ -224,10 +228,12 @@ pub(super) fn normalize_edits(mut edits: Vec<TextEdit>) -> Vec<TextEdit> {
             .then(left.old_span.end.cmp(&right.old_span.end))
     });
     let mut result: Vec<TextEdit> = Vec::new();
+
     for edit in edits {
         if edit.old_span.is_empty() && edit.replacement.is_empty() {
             continue;
         }
+
         if let Some(previous) = result.last_mut()
             && edit.old_span.start < previous.old_span.end
         {
@@ -236,15 +242,19 @@ pub(super) fn normalize_edits(mut edits: Vec<TextEdit>) -> Vec<TextEdit> {
             {
                 continue;
             }
+
             if edit.old_span.start <= previous.old_span.start
                 && previous.old_span.end <= edit.old_span.end
             {
                 *previous = edit;
             }
+
             continue;
         }
+
         result.push(edit);
     }
+
     result
 }
 
@@ -256,23 +266,29 @@ fn normalize_changes(mut changes: Vec<Change>) -> Vec<Change> {
             .then(left.old_span.end.cmp(&right.old_span.end))
     });
     let mut result: Vec<Change> = Vec::new();
+
     for change in changes {
         if change.old_span.is_empty() && change.replacement.is_empty() {
             continue;
         }
+
         if let Some(previous) = result.last_mut()
             && change.old_span.start < previous.old_span.end
         {
             if previous.contains(&change) {
                 continue;
             }
+
             if change.contains(previous) {
                 *previous = change;
             }
+
             continue;
         }
+
         result.push(change);
     }
+
     result
 }
 
@@ -294,6 +310,7 @@ fn intersects(span: &Range<usize>, context: &Range<usize>) -> bool {
     if context.start == context.end {
         return context.start < span.end && span.start <= context.start;
     }
+
     span.start < context.end && context.start < span.end
 }
 

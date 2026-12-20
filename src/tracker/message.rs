@@ -6,21 +6,26 @@ fn keyword_at(message: &str, index: usize) -> Option<usize> {
     let bytes = message.as_bytes();
     let starts_word = index == 0
         || !matches!(bytes[index - 1], b if b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+
     if !starts_word {
         return None;
     }
 
     for word in DIRECTIVE_WORDS {
         let end = index + word.len();
+
         if end > bytes.len() || !bytes[index..end].eq_ignore_ascii_case(word.as_bytes()) {
             continue;
         }
+
         let after_word = bytes.get(end);
+
         if after_word
             .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_' || *byte == b'-')
         {
             continue;
         }
+
         if after_word.is_some_and(|byte| *byte == b':' || byte.is_ascii_whitespace()) {
             return Some(end);
         }
@@ -32,18 +37,23 @@ fn keyword_at(message: &str, index: usize) -> Option<usize> {
 fn number_ref_at(message: &str, start: usize) -> Option<(TaskRef, usize)> {
     let bytes = message.as_bytes();
     let mut end = start + 1;
+
     while bytes.get(end).is_some_and(u8::is_ascii_digit) {
         end += 1;
     }
+
     if end == start + 1 {
         return None;
     }
+
     let boundary = bytes.get(end).is_none_or(|byte| {
         !byte.is_ascii_alphanumeric() && *byte != b'_' && *byte != b'-' && *byte != b'#'
     });
+
     if !boundary {
         return None;
     }
+
     let number = message
         .get(start + 1..end)?
         .parse::<u64>()
@@ -54,22 +64,27 @@ fn number_ref_at(message: &str, start: usize) -> Option<(TaskRef, usize)> {
 
 fn parse_task_id_at(message: &str, start: usize) -> Option<(TaskRef, usize)> {
     let bytes = message.as_bytes();
+
     if bytes.get(start) == Some(&b'#') {
         return number_ref_at(message, start);
     }
+
     if !bytes.get(start).is_some_and(u8::is_ascii_alphanumeric) {
         return None;
     }
 
     let mut end = start;
+
     while let Some(byte) = bytes.get(end)
         && (byte.is_ascii_alphanumeric() || *byte == b'-')
     {
         end += 1;
     }
+
     if bytes.get(end) == Some(&b'#') {
         return None;
     }
+
     let token = message.get(start..end)?;
     let (prefix, number) = token.rsplit_once('-')?;
     let number = number.parse::<i64>().ok().filter(|number| *number > 0)?;
@@ -84,6 +99,7 @@ fn parse_task_id_at(message: &str, start: usize) -> Option<(TaskRef, usize)> {
         }
         None => valid_base(&prefix),
     };
+
     if !valid_prefix {
         return None;
     }
@@ -97,12 +113,14 @@ fn valid_base(base: &str) -> bool {
 
 fn skip_spaces_or_tabs(message: &str, mut index: usize) -> usize {
     let bytes = message.as_bytes();
+
     while bytes
         .get(index)
         .is_some_and(|byte| *byte == b' ' || *byte == b'\t')
     {
         index += 1;
     }
+
     index
 }
 
@@ -122,9 +140,11 @@ fn parse_task_list(message: &str, mut index: usize, tasks: &mut Vec<TaskRef>) ->
 
     while let Some((task, end)) = parse_task_id_at(message, index) {
         parsed = true;
+
         if !tasks.contains(&task) {
             tasks.push(task);
         }
+
         index = skip_spaces_or_tabs(message, end);
 
         if bytes.get(index) == Some(&b',') {
@@ -149,10 +169,13 @@ pub(super) fn parse_task_refs(message: &str) -> Vec<TaskRef> {
         };
 
         let mut next = after_keyword;
+
         if bytes.get(next) == Some(&b':') {
             next += 1;
         }
+
         next = skip_spaces_or_tabs(message, next);
+
         if let Some(consumed) = parse_task_list(message, next, &mut tasks) {
             index = consumed.max(after_keyword);
         } else {

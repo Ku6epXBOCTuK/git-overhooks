@@ -53,6 +53,7 @@ where
     T: AsRef<Path>,
 {
     let path = base.join(inner_dir);
+
     if !path.exists() {
         create_dir_all(&path)?;
     }

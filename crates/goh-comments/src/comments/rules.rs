@@ -39,6 +39,7 @@ fn decoration_len(text: &str) -> Option<usize> {
                 .iter()
                 .take_while(|byte| byte.is_ascii_digit())
                 .count();
+
             if digits > 0 && bytes.get(digits) == Some(&b'.') {
                 Some(digits + 1)
             } else {
@@ -64,6 +65,7 @@ fn parse_head(line: &str, layout: Layout) -> Option<Head> {
 
     if layout == Layout::Block && bytes.get(index) == Some(&b'*') {
         index += 1;
+
         while index < bytes.len() && bytes[index].is_ascii_whitespace() {
             index += 1;
         }
@@ -81,6 +83,7 @@ fn parse_head(line: &str, layout: Layout) -> Option<Head> {
             _ => "",
         };
         index += len;
+
         while index < bytes.len() && bytes[index].is_ascii_whitespace() {
             index += 1;
         }
@@ -92,11 +95,13 @@ fn parse_head(line: &str, layout: Layout) -> Option<Head> {
 
     let word_start = index;
     let mut word_end = index;
+
     while word_end < bytes.len() && is_word_byte(bytes[word_end]) {
         word_end += 1;
     }
 
     let mut zone_end = word_end;
+
     if !closing.is_empty() && line[word_end..].starts_with(closing) {
         zone_end += closing.len();
     }
@@ -113,9 +118,11 @@ fn mark_truncated(line: &str, layout: Layout) -> String {
     let label_end = match parse_head(line, layout) {
         Some(head) if !head.word.is_empty() => {
             let mut end = head.word_end;
+
             if line[end..].starts_with(':') {
                 end += 1;
             }
+
             end
         }
         _ => line.find(':').map_or(0, |index| index + 1),
@@ -167,6 +174,7 @@ pub(crate) fn apply(block: &CommentBlock, config: &CommentConfig, language: Lang
     }
 
     let mut effective = block.lines.len();
+
     while effective > 1 && block.lines[effective - 1].text.trim().is_empty() {
         effective -= 1;
     }
@@ -232,6 +240,7 @@ pub(crate) fn apply(block: &CommentBlock, config: &CommentConfig, language: Lang
         if let Some(close) = &block.close {
             let start = block.lines[last_kept].end();
             let end = close.start;
+
             if start <= end {
                 edits.push(TextEdit {
                     span: Span::new(start, end),

@@ -73,16 +73,20 @@ impl SyntaxDiff {
         let new_nodes = self.new.nodes();
         let mut old_to_new = vec![None; old_nodes.len()];
         let mut new_to_old = vec![None; new_nodes.len()];
+
         for (old_index, old_node) in old_nodes.iter().enumerate() {
             let Some(new_index) = self.old_to_new[old_index] else {
                 continue;
             };
+
             if !old_affected(&old_node.span) || !new_affected(&new_nodes[new_index].span) {
                 continue;
             }
+
             old_to_new[old_index] = Some(new_index);
             new_to_old[new_index] = Some(old_index);
         }
+
         HunkPairs {
             old_to_new,
             new_to_old,
@@ -93,9 +97,11 @@ impl SyntaxDiff {
 fn children(nodes: &[SyntaxNode]) -> Vec<Vec<usize>> {
     let mut children = vec![Vec::new(); nodes.len() + 1];
     let root = nodes.len();
+
     for (index, node) in nodes.iter().enumerate() {
         children[node.parent.unwrap_or(root)].push(index);
     }
+
     children
 }
 
@@ -115,6 +121,7 @@ fn align_children(
     old_to_new: &mut [Option<usize>],
 ) {
     let align = align_node_sequence(old_source, new_source, old, new, old_indices, new_indices);
+
     for (old_position, new_position) in align {
         let old_index = old_indices[old_position];
         let new_index = new_indices[new_position];
@@ -143,11 +150,14 @@ fn align_node_sequence(
 ) -> Vec<(usize, usize)> {
     let rows = old_indices.len();
     let columns = new_indices.len();
+
     if rows == 0 || columns == 0 {
         return Vec::new();
     }
+
     let mut weights = vec![vec![0u64; columns]; rows];
     let mut score = vec![vec![0u64; columns + 1]; rows + 1];
+
     for row in 0..rows {
         for column in 0..columns {
             let weight = node_similarity(
@@ -160,15 +170,19 @@ fn align_node_sequence(
             );
             weights[row][column] = weight;
             let mut best = score[row][column + 1].max(score[row + 1][column]);
+
             if weight > 0 {
                 best = best.max(score[row][column] + weight);
             }
+
             score[row + 1][column + 1] = best;
         }
     }
+
     let mut pairs = Vec::new();
     let mut row = rows;
     let mut column = columns;
+
     while row > 0 && column > 0 {
         if weights[row - 1][column - 1] > 0
             && score[row][column] == score[row - 1][column - 1] + weights[row - 1][column - 1]
@@ -182,6 +196,7 @@ fn align_node_sequence(
             column -= 1;
         }
     }
+
     pairs.reverse();
     pairs
 }
@@ -197,25 +212,31 @@ fn node_similarity(
     if old_node.kind != new_node.kind {
         return 0;
     }
+
     match (&old_node.anchor, &new_node.anchor) {
         (None, None) => {}
         (Some(old_anchor), Some(new_anchor)) => {
             let old_anchor_text = normalized(&old_source[old_anchor.clone()]);
             let new_anchor_text = normalized(&new_source[new_anchor.clone()]);
+
             if old_anchor_text != new_anchor_text {
                 return 0;
             }
         }
         _ => return 0,
     }
+
     if old_source[old_node.span.clone()] == new_source[new_node.span.clone()] {
         return 1_000_000 + old_node.span.len() as u64;
     }
+
     let old_tokens = tokens_in(old.tokens(), &old_node.span);
     let new_tokens = tokens_in(new.tokens(), &new_node.span);
+
     if old_tokens.is_empty() || new_tokens.is_empty() {
         return 0;
     }
+
     let exact = lcs_len(
         &old_tokens
             .iter()
@@ -248,6 +269,7 @@ fn node_similarity(
         .collect();
     let shape = lcs_len(&old_shape, &new_shape);
     let score = exact as u64 * 100 + shape as u64 + new_tokens.len() as u64;
+
     if exact == 0 && shape == 0 {
         0
     } else {
@@ -270,12 +292,16 @@ fn lcs_len(left: &[&str], right: &[&str]) -> usize {
     if left.is_empty() || right.is_empty() {
         return 0;
     }
+
     if left.len().saturating_mul(right.len()) > 1_000_000 {
         let mut counts = BTreeMap::new();
+
         for item in right {
             *counts.entry(*item).or_insert(0usize) += 1;
         }
+
         let mut common = 0usize;
+
         for item in left {
             if let Some(count) = counts.get_mut(item)
                 && *count > 0
@@ -284,20 +310,27 @@ fn lcs_len(left: &[&str], right: &[&str]) -> usize {
                 common += 1;
             }
         }
+
         return common;
     }
+
     let mut dp = vec![0usize; right.len() + 1];
+
     for item in left {
         let mut diagonal = 0usize;
+
         for (index, other) in right.iter().enumerate() {
             let previous = dp[index + 1];
+
             if item == other {
                 dp[index + 1] = diagonal + 1;
             } else if dp[index] > dp[index + 1] {
                 dp[index + 1] = dp[index];
             }
+
             diagonal = previous;
         }
     }
+
     dp[right.len()]
 }

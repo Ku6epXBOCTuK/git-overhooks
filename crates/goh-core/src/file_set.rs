@@ -177,6 +177,7 @@ mod tests {
         let selection = collect(&root, Mode::Changed, &app).unwrap();
         assert_eq!(selection.origin(), SourceOrigin::Worktree);
         let files = &selection.files().files;
+
         for file in ["staged.rs", "modified.rs", "untracked.rs"] {
             assert!(files.iter().any(|path| path == file), "{file}");
         }

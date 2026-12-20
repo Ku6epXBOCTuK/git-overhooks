@@ -148,6 +148,7 @@ impl Termination for Exit {
                     }
                     _ => eprintln!("Error: {err}"),
                 }
+
                 err.exit_code()
             }
         }

@@ -15,9 +15,11 @@ pub(super) struct GitConfig {
 impl GitConfig {
     pub(super) fn command(&self) -> Command {
         let mut command = Command::new("git");
+
         if let Some(path) = &self.global {
             command.env("GIT_CONFIG_GLOBAL", path);
         }
+
         command
     }
 
@@ -34,6 +36,7 @@ impl GitConfig {
                         detail: err.to_string(),
                     })?;
                 let value = value.trim();
+
                 if value.is_empty() {
                     Ok(None)
                 } else {

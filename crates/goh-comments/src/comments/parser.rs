@@ -93,6 +93,7 @@ fn block_content_lines(
     }
 
     let mut out = Vec::new();
+
     for (line_number, bounds) in lines.iter().enumerate().take(end_line + 1).skip(start_line) {
         let segment_start = if line_number == start_line {
             body_start
@@ -111,6 +112,7 @@ fn block_content_lines(
             line_end: bounds.end,
         });
     }
+
     out
 }
 
@@ -121,15 +123,19 @@ fn trailing_whitespace(text: &str) -> &str {
 
 fn next_rust_line<'a>(lines: &[&'a str], mut index: usize) -> Option<&'a str> {
     let mut depth: usize = 0;
+
     while let Some(line) = lines.get(index) {
         let trimmed = line.trim_start();
+
         if depth == 0 && !trimmed.starts_with("#[") {
             return Some(line);
         }
+
         depth += trimmed.matches('[').count();
         depth = depth.saturating_sub(trimmed.matches(']').count());
         index += 1;
     }
+
     None
 }
 
@@ -156,22 +162,30 @@ fn rust_doc_line(
     let line_number = line_index(lines, token.span.start);
     let mut last = index;
     let mut end_line = line_number;
+
     while last + 1 < tokens.len() {
         let next = &tokens[last + 1];
+
         if next.kind != TokenKind::Line {
             break;
         }
+
         let next_line = line_index(lines, next.span.start);
+
         if next_line != end_line + 1 {
             break;
         }
+
         if !is_leading(source, &lines[next_line], next.span.start) {
             break;
         }
+
         let next_raw = &source[next.span.start..next.span.end];
+
         if !next_raw.starts_with(marker) {
             break;
         }
+
         last += 1;
         end_line = next_line;
     }
@@ -227,8 +241,10 @@ fn line_note(
     {
         return index + 1;
     }
+
     let marker_len = token.open.len();
     let first_line = line_content(source, lines, token, marker_len);
+
     if is_directive(&first_line.text, directives) {
         return index + 1;
     }
@@ -241,20 +257,27 @@ fn line_note(
     if leading {
         while last + 1 < tokens.len() {
             let next = &tokens[last + 1];
+
             if next.kind != TokenKind::Line {
                 break;
             }
+
             let next_line_number = line_index(lines, next.span.start);
+
             if next_line_number != end_line + 1 {
                 break;
             }
+
             if !is_leading(source, &lines[next_line_number], next.span.start) {
                 break;
             }
+
             let next_line = line_content(source, lines, next, next.open.len());
+
             if is_directive(&next_line.text, directives) {
                 break;
             }
+
             last += 1;
             end_line = next_line_number;
             group_tokens.push(next.clone());
@@ -313,6 +336,7 @@ fn block_comment(
             marker,
             policy,
         );
+
         if is_doc {
             if matches!(policy, DocPolicy::RustDoc { .. }) {
                 return Some(CommentBlock {
@@ -323,6 +347,7 @@ fn block_comment(
                     start_line: line_number,
                 });
             }
+
             return None;
         }
     }
@@ -330,6 +355,7 @@ fn block_comment(
     if is_block_directive(&block_lines[0].text, directives) {
         return None;
     }
+
     Some(CommentBlock {
         kind: CommentKind::Note,
         tokens: vec![token.clone()],
@@ -354,6 +380,7 @@ pub(crate) fn parse_with_doc(
 
     while index < tokens.len() {
         let token = &tokens[index];
+
         if token.kind == TokenKind::Line {
             let line_number = line_index(&lines, token.span.start);
             let leading = is_leading(source, &lines[line_number], token.span.start);
@@ -375,12 +402,14 @@ pub(crate) fn parse_with_doc(
                     &mut blocks,
                 );
             }
+
             continue;
         }
 
         if let Some(block) = block_comment(source, &lines, &texts, token, policy, directives) {
             blocks.push(block);
         }
+
         index += 1;
     }
 

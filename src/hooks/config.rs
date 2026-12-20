@@ -84,6 +84,7 @@ fn validate(checks: Vec<String>, section: &str, path: &Path) -> Result<Vec<Strin
         if item == WILDCARD || Builtin::parse(item).is_some() {
             continue;
         }
+
         let message = if item.eq_ignore_ascii_case("format") {
             format!(
                 "`format` is no longer a built-in in {section}: remove it from the config. \

@@ -154,6 +154,7 @@ fn component_script_uses_backtick_strings() {
         if language != Language::ComponentScript {
             continue;
         }
+
         let syntax = syntax_for(language);
         let source = "const s = `\n// NOTE: inside\n`;\n// NOTE: outside\n";
         let blocks = parse(source, &syntax);
@@ -168,6 +169,7 @@ fn every_js_ts_extension_uses_js_ts_comments_and_strings() {
         if language != Language::JsTs {
             continue;
         }
+
         let syntax = syntax_for(language);
         let source = "const s = `\n// NOTE: inside\n`;\n// NOTE: outside\n";
         let blocks = parse(source, &syntax);

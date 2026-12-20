@@ -42,6 +42,7 @@ impl TryFrom<String> for TrackerUrl {
 
     fn try_from(raw: String) -> Result<Self, Self::Error> {
         let url = raw.trim();
+
         if url.is_empty() {
             return Err("tracker.url must not be empty".to_string());
         }
@@ -52,12 +53,15 @@ impl TryFrom<String> for TrackerUrl {
         let scheme = uri.scheme_str().unwrap_or_default();
         let http = scheme.eq_ignore_ascii_case("http");
         let https = scheme.eq_ignore_ascii_case("https");
+
         if !http && !https {
             return Err("tracker.url must use http:// or https://".to_string());
         }
+
         let Some(authority) = uri.authority() else {
             return Err("tracker.url must include a host".to_string());
         };
+
         if http && !is_loopback(authority.host()) {
             return Err("tracker.url must use https:// for a non-loopback host".to_string());
         }
@@ -70,6 +74,7 @@ fn is_loopback(host: &str) -> bool {
     if host.eq_ignore_ascii_case("localhost") {
         return true;
     }
+
     host.trim_start_matches('[')
         .trim_end_matches(']')
         .parse::<IpAddr>()
@@ -118,9 +123,11 @@ impl HookToken {
         if raw.is_empty() {
             return Err("must not be empty");
         }
+
         if !raw.bytes().all(|byte| (0x21..=0x7e).contains(&byte)) {
             return Err("must contain only visible ASCII characters without spaces");
         }
+
         Ok(Self(raw.to_string()))
     }
 
@@ -164,24 +171,28 @@ impl CredentialStore {
             .parse::<DocumentMut>()
             .map_err(|err| config_error(path, syntax_message(text, &err)))?;
         let root = document.as_table();
+
         if root.iter().any(|(key, _)| key != "tracker") {
             return Err(config_error(
                 path,
                 "unknown top-level key; expected [tracker.tokens]",
             ));
         }
+
         let Some(tracker) = root.get("tracker") else {
             return Ok(Self::default());
         };
         let Some(tracker) = tracker.as_table_like() else {
             return Err(config_error(path, "[tracker] must be a table"));
         };
+
         if tracker.iter().any(|(key, _)| key != "tokens") {
             return Err(config_error(
                 path,
                 "unknown key in [tracker]; expected [tracker.tokens]",
             ));
         }
+
         let Some(tokens) = tracker.get("tokens") else {
             return Ok(Self::default());
         };
@@ -190,6 +201,7 @@ impl CredentialStore {
         };
 
         let mut store = Self::default();
+
         for (raw_key, item) in tokens.iter() {
             let Some(key) = token_key(raw_key) else {
                 return Err(config_error(
@@ -197,12 +209,14 @@ impl CredentialStore {
                     "a [tracker.tokens] key must be a repository host/owner/name",
                 ));
             };
+
             if store.tokens.contains_key(&key) {
                 return Err(config_error(
                     path,
                     format!("duplicate token for repository {key}"),
                 ));
             }
+
             let Some(raw_token) = item.as_str() else {
                 return Err(config_error(
                     path,
@@ -231,9 +245,11 @@ fn syntax_message(text: &str, err: &toml_edit::TomlError) -> String {
         return "invalid TOML syntax".to_string();
     };
     let mut offset = span.start.min(text.len());
+
     while !text.is_char_boundary(offset) {
         offset -= 1;
     }
+
     let prefix = &text[..offset];
     let line = prefix.bytes().filter(|byte| *byte == b'\n').count() + 1;
     let column = prefix
@@ -306,6 +322,7 @@ fn run_with_env(root: &Path, app: &AppPaths, env_token: Option<&OsStr>) -> Resul
     let lines = git_util::git(root, &["log", "-1", "--format=%B"])?;
     let message = lines.join("\n");
     let tasks = parse_task_refs(&message);
+
     if tasks.is_empty() {
         return Ok(());
     }
@@ -339,6 +356,7 @@ fn resolve_token(
                 ),
             ));
         };
+
         if !text.is_empty() {
             return HookToken::parse(text).map_err(|reason| {
                 tracker_error(
@@ -440,6 +458,7 @@ impl AuthenticatedHook<'_> {
         if failures.is_empty() && summary.failed == 0 {
             return Ok(());
         }
+
         if failures.is_empty() {
             return Err(self.error(format!("server reported {} failed tasks", summary.failed)));
         }
@@ -453,6 +472,7 @@ fn http_error_detail(status: u16, body: &str) -> String {
         Ok(error) => error.message,
         Err(_) => body.trim().to_string(),
     };
+
     if detail.is_empty() {
         format!("server returned HTTP {status}")
     } else {

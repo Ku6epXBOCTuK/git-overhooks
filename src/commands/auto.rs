@@ -34,6 +34,7 @@ pub(super) fn command_auto(args: &AutoArgs) -> Result<(), AppError> {
     }
 
     let summary = plan.summary();
+
     if args.dry_run {
         println!(
             "[goh] auto: {} deleted, {} whole file(s), {} change(s) would be staged, {} skipped",

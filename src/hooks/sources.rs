@@ -58,9 +58,11 @@ impl SourceKind {
             Self::Husky => {
                 let root = paths.root.as_deref()?;
                 let direct = root.join(".husky").join(hook);
+
                 if direct.is_file() {
                     return Some(HookSource::File(direct));
                 }
+
                 let inner = root.join(".husky").join("_").join(hook);
                 inner.is_file().then_some(HookSource::File(inner))
             }
@@ -143,6 +145,7 @@ fn create_hook_dirs(base: &Path) -> Result<(), AppError> {
     for hook in GIT_HOOKS {
         use_dir(base, format!("{hook}.d"))?;
     }
+
     Ok(())
 }
 
@@ -191,6 +194,7 @@ mod tests {
         ] {
             fs::create_dir_all(dir).unwrap();
         }
+
         for (dir, name) in [
             (&global, "global"),
             (&local, "local"),
@@ -198,6 +202,7 @@ mod tests {
         ] {
             fs::write(hook_dir(dir, "pre-push").join(name), "exit 0\n").unwrap();
         }
+
         for dir in [root.join(".husky"), root.join(".git-hooks"), native.clone()] {
             fs::write(dir.join("pre-push"), "exit 0\n").unwrap();
         }

@@ -10,9 +10,11 @@ pub(crate) fn make_executable(path: &Path) -> Result<(), AppError> {
         })?
         .permissions();
     let mode = permissions.mode() & 0o7777;
+
     if mode & 0o111 == 0o111 {
         return Ok(());
     }
+
     permissions.set_mode(mode | 0o111);
     fs::set_permissions(path, permissions).map_err(|source| AppError::Access {
         path: path.to_path_buf(),
@@ -66,6 +68,7 @@ fn set_exec_bit(path: &Path) -> Result<bool, AppError> {
         })?
         .permissions();
     let mode = permissions.mode() & 0o7777;
+
     if mode & 0o111 == 0o111 {
         return Ok(false);
     }

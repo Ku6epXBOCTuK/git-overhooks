@@ -66,6 +66,7 @@ fn title(tokens: &[Tok], name_index: usize) -> Option<(usize, String)> {
     }
 
     let (args, after) = paren_args(tokens, cursor)?;
+
     if let Some(found) = args.iter().find_map(|index| string_at(tokens, *index)) {
         return Some(found);
     }
@@ -89,6 +90,7 @@ fn message(tokens: &[Tok], name_index: usize) -> Option<(usize, String)> {
         .iter()
         .filter(|index| matches!(tokens[**index], Tok::Punct(',')))
         .count();
+
     if commas == 0 {
         return None;
     }
@@ -105,8 +107,10 @@ fn modifier_chain(tokens: &[Tok], mut cursor: usize, allowed: &[&str]) -> usize 
         if !allowed.is_empty() && !allowed.contains(&text.as_str()) {
             break;
         }
+
         cursor += 2;
     }
+
     cursor
 }
 
@@ -122,6 +126,7 @@ fn tokenize(source: &str) -> Vec<Tok> {
 
     while index < chars.len() {
         let ch = chars[index];
+
         match ch {
             '\n' => {
                 line += 1;
@@ -135,14 +140,17 @@ fn tokenize(source: &str) -> Vec<Tok> {
             }
             '/' if chars.get(index + 1) == Some(&'*') => {
                 index += 2;
+
                 while index < chars.len() {
                     if chars[index] == '\n' {
                         line += 1;
                     }
+
                     if chars[index] == '*' && chars.get(index + 1) == Some(&'/') {
                         index += 2;
                         break;
                     }
+
                     index += 1;
                 }
             }
@@ -154,9 +162,11 @@ fn tokenize(source: &str) -> Vec<Tok> {
             }
             c if is_ident_char(c) => {
                 let start = index;
+
                 while index < chars.len() && is_ident_char(chars[index]) {
                     index += 1;
                 }
+
                 tokens.push(Tok::Ident {
                     text: chars[start..index].iter().collect(),
                     line,
@@ -179,14 +189,17 @@ fn quoted(chars: &[char], start: usize, start_line: usize, quote: char) -> (Stri
 
     while cursor < chars.len() {
         let ch = chars[cursor];
+
         match ch {
             '\\' => {
                 text.push(ch);
                 cursor += 1;
+
                 if cursor < chars.len() {
                     if chars[cursor] == '\n' {
                         line += 1;
                     }
+
                     text.push(chars[cursor]);
                     cursor += 1;
                 }
@@ -200,6 +213,7 @@ fn quoted(chars: &[char], start: usize, start_line: usize, quote: char) -> (Stri
                 if c == '\n' {
                     line += 1;
                 }
+
                 text.push(c);
                 cursor += 1;
             }
@@ -248,6 +262,7 @@ mod tests {
             "specify.concurrent(\"тест\");\n",
             "it.fails(\"тест\");\n",
         ];
+
         for source in cases {
             let findings = check(source, "a.test.ts");
             assert_eq!(findings.len(), 1, "{source}");

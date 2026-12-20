@@ -32,6 +32,7 @@ pub(crate) fn check(source: &str, file: &str) -> Vec<Finding> {
             } else {
                 message_string(&tokens, open, name)
             };
+
             if let Some((line, text)) = found {
                 push_finding(&mut findings, file, line, Kind::Assert, text);
             }
@@ -85,6 +86,7 @@ fn skip_attribute(tokens: &[Tok], cursor: usize) -> Option<usize> {
             return Some(index + 1);
         }
     }
+
     None
 }
 
@@ -103,6 +105,7 @@ fn message_string(tokens: &[Tok], open: usize, name: &str) -> Option<(usize, Str
         .iter()
         .filter(|index| matches!(tokens[**index], Tok::Punct(',')))
         .count();
+
     if commas < min_commas {
         return None;
     }

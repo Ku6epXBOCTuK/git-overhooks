@@ -40,6 +40,7 @@ fn raw_start(text: &str, index: usize) -> Option<(usize, usize)> {
     if !text[index..].starts_with('r') {
         return None;
     }
+
     if text[..index].chars().next_back().is_some_and(is_ident) {
         return None;
     }
@@ -83,6 +84,7 @@ fn lua_long_start(text: &str, index: usize) -> Option<usize> {
 
 fn heredoc_start(text: &str, index: usize) -> Option<(String, usize)> {
     let rest = &text[index..];
+
     if !rest.starts_with("<<") {
         return None;
     }
@@ -93,22 +95,27 @@ fn heredoc_start(text: &str, index: usize) -> Option<(String, usize)> {
     if bytes.get(cursor) == Some(&b'<') {
         cursor += 1;
     }
+
     if matches!(bytes.get(cursor), Some(b'-' | b'~')) {
         cursor += 1;
     }
+
     if matches!(bytes.get(cursor), Some(b'\'' | b'"')) {
         cursor += 1;
     }
 
     let tag_start = cursor;
     let mut tag = String::new();
+
     while cursor < rest.len() {
         let Some(ch) = rest[cursor..].chars().next() else {
             break;
         };
+
         if !is_ident(ch) {
             break;
         }
+
         tag.push(ch);
         cursor += ch.len_utf8();
     }
@@ -133,9 +140,11 @@ fn yaml_block_indicator(text: &str) -> Option<usize> {
 
     let mut chars = rest.chars();
     let first = chars.next()?;
+
     if first != '|' && first != '>' {
         return None;
     }
+
     if !chars.all(|ch| ch.is_ascii_digit() || ch == '+' || ch == '-') {
         return None;
     }
@@ -151,16 +160,21 @@ fn line_string_end(text: &str, index: usize, quote: char) -> Option<usize> {
         let Some(ch) = text[cursor..].chars().next() else {
             break;
         };
+
         if ch == '\\' {
             cursor += 1;
+
             if cursor < text.len() {
                 cursor = advance(text, cursor);
             }
+
             continue;
         }
+
         if ch == quote {
             return Some(cursor + ch.len_utf8());
         }
+
         cursor += ch.len_utf8();
     }
 
@@ -216,18 +230,23 @@ fn line_in_block_state(text: &str, state: &mut State) -> bool {
             if text.trim() == tag {
                 *state = State::Code;
             }
+
             true
         }
         State::YamlBlock { indent } => {
             let indent = *indent;
             let trimmed = text.trim_start();
+
             if trimmed.is_empty() {
                 return true;
             }
+
             let current = text.len() - trimmed.len();
+
             if current > indent {
                 return true;
             }
+
             *state = State::Code;
             false
         }
@@ -247,12 +266,14 @@ fn scan_code(
         *state = next_state;
         return Some(next_index);
     }
+
     if syntax.strings == StringStyle::Heredoc
         && let Some((tag, _)) = heredoc_start(text, index)
     {
         *state = State::Heredoc { tag };
         return None;
     }
+
     if let Some(block) = syntax
         .blocks
         .iter()
@@ -265,10 +286,13 @@ fn scan_code(
         };
         return Some(index + block.open.len());
     }
+
     let ch = text[index..].chars().next()?;
+
     if ch == '"' || ch == '\'' {
         return line_string_end(text, index, ch);
     }
+
     if let Some(marker) = line_marker_at(text, index, syntax) {
         tokens.push(CommentToken {
             kind: TokenKind::Line,
@@ -278,6 +302,7 @@ fn scan_code(
         });
         return None;
     }
+
     Some(advance(text, index))
 }
 
@@ -306,6 +331,7 @@ pub(crate) fn tokenize(source: &str, syntax: &Syntax) -> Vec<CommentToken> {
 
         while index < text.len() {
             let current = state.clone();
+
             match current {
                 State::Code => {
                     match scan_code(text, line, syntax, &mut state, &mut tokens, index) {
@@ -317,23 +343,28 @@ pub(crate) fn tokenize(source: &str, syntax: &Syntax) -> Vec<CommentToken> {
                     if text[index..].starts_with('"') {
                         let mut cursor = index + 1;
                         let mut found = true;
+
                         for _ in 0..hashes {
                             if text.as_bytes().get(cursor) != Some(&b'#') {
                                 found = false;
                                 break;
                             }
+
                             cursor += 1;
                         }
+
                         if found {
                             state = State::Code;
                             index = cursor;
                             continue;
                         }
                     }
+
                     index = advance(text, index);
                 }
                 State::Triple { quote } => {
                     let marker = if quote == '"' { "\"\"\"" } else { "'''" };
+
                     if text[index..].starts_with(marker) {
                         state = State::Code;
                         index += 3;
@@ -344,6 +375,7 @@ pub(crate) fn tokenize(source: &str, syntax: &Syntax) -> Vec<CommentToken> {
                 State::Backtick => {
                     if text[index..].starts_with('\\') {
                         index += 1;
+
                         if index < text.len() {
                             index = advance(text, index);
                         }
@@ -356,6 +388,7 @@ pub(crate) fn tokenize(source: &str, syntax: &Syntax) -> Vec<CommentToken> {
                 }
                 State::LuaLong { level } => {
                     let marker = format!("]{}]", "=".repeat(level));
+
                     if text[index..].starts_with(&marker) {
                         state = State::Code;
                         index += marker.len();

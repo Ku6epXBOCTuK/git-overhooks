@@ -74,6 +74,7 @@ impl StagePlan {
                 &nul_paths(self.whole_files.iter().map(String::as_str)),
             )?;
         }
+
         stage_accepted(&self.root, &self.accepted, &self.baseline)
     }
 }
@@ -99,6 +100,7 @@ pub(crate) fn plan(root: &Path) -> Result<StagePlan, AppError> {
             FilePolicy::Review => {}
         }
     }
+
     for file in untracked {
         if FilePolicy::from_path(&file) == FilePolicy::WholeFile && whole_files.insert(file) {
             whole_count += 1;
@@ -106,6 +108,7 @@ pub(crate) fn plan(root: &Path) -> Result<StagePlan, AppError> {
     }
 
     let mut sources: BTreeMap<String, (String, String, SourceAnalysis)> = BTreeMap::new();
+
     for file in &hunk_paths {
         let path = root.join(file);
         let worktree =
@@ -123,13 +126,16 @@ pub(crate) fn plan(root: &Path) -> Result<StagePlan, AppError> {
     let mut accepted_count = 0usize;
     let mut outcomes = Vec::new();
     let mut skipped = 0usize;
+
     if !hunk_paths.is_empty() {
         let diff = hunk_diff(root, &hunk_paths)?;
+
         for group in groups(&diff)? {
             let Some((old_source, new_source, analysis)) = sources.get(&group.file) else {
                 return Err(git_error("git diff", format!("no source for {}", group.file)).into());
             };
             let classification = classify_group(&group, old_source, new_source, analysis);
+
             if classification.changes.is_empty() {
                 skipped += 1;
                 outcomes.push(ChangeOutcome {
@@ -139,6 +145,7 @@ pub(crate) fn plan(root: &Path) -> Result<StagePlan, AppError> {
                 });
                 continue;
             }
+
             for change in &classification.changes {
                 outcomes.push(ChangeOutcome {
                     file: group.file.clone(),
@@ -146,6 +153,7 @@ pub(crate) fn plan(root: &Path) -> Result<StagePlan, AppError> {
                     action: ChangeAction::Staged { kind: change.kind },
                 });
             }
+
             accepted_count += classification.changes.len();
             accepted
                 .entry(group.file.clone())
@@ -155,6 +163,7 @@ pub(crate) fn plan(root: &Path) -> Result<StagePlan, AppError> {
     }
 
     let mut baseline = BTreeMap::new();
+
     for file in accepted.keys() {
         baseline.insert(file.clone(), index_entry(root, file)?);
     }
@@ -174,10 +183,12 @@ pub(crate) fn plan(root: &Path) -> Result<StagePlan, AppError> {
 
 fn nul_paths<'a>(paths: impl IntoIterator<Item = &'a str>) -> Vec<u8> {
     let mut bytes = Vec::new();
+
     for path in paths {
         bytes.extend_from_slice(path.as_bytes());
         bytes.push(0);
     }
+
     bytes
 }
 
@@ -185,18 +196,23 @@ fn hunk_diff(root: &Path, paths: &[String]) -> Result<Vec<u8>, AppError> {
     let mut diff = Vec::new();
     let mut start = 0usize;
     let mut size = 0usize;
+
     for (index, path) in paths.iter().enumerate() {
         let next = path.len() + 1;
+
         if index > start && size + next > MAX_PATHSPEC_BYTES {
             diff.extend(git_bytes(root, &diff_args(&paths[start..index]))?);
             start = index;
             size = 0;
         }
+
         size += next;
     }
+
     if start < paths.len() {
         diff.extend(git_bytes(root, &diff_args(&paths[start..]))?);
     }
+
     Ok(diff)
 }
 

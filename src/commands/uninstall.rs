@@ -37,6 +37,7 @@ pub(super) fn command_uninstall(args: &UninstallArgs, app: &AppPaths) -> Result<
 
     if args.remove_files {
         let dir = app.dir();
+
         if dir.exists() {
             fs::remove_dir_all(dir)?;
             info!("Removed app dir: {}", dir.display());

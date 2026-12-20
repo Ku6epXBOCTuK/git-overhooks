@@ -54,6 +54,7 @@ impl Resources {
         if let Some(repo) = &self.repo {
             return Ok(Arc::clone(repo));
         }
+
         let repo = Arc::new(repo_context(root, app)?);
         self.repo = Some(Arc::clone(&repo));
         Ok(repo)
@@ -63,6 +64,7 @@ impl Resources {
         if let Some(shell) = &self.shell {
             return Ok(Arc::clone(shell));
         }
+
         let shell = Arc::new(Shell {
             sh: resolve_sh()?,
             goh_bin: current_exe()?,
@@ -119,11 +121,14 @@ fn merge_dir(
 
     for path in scripts {
         let name = file_name(&path);
+
         if Builtin::from_script(&name).is_some() {
             continue;
         }
+
         named.push((name, Pending::Script(path)));
     }
+
     named.sort_by(|a, b| a.0.cmp(&b.0));
     named.into_iter().map(|(_, pending)| pending).collect()
 }
@@ -162,6 +167,7 @@ pub(super) fn collect_steps(
                         .filter(|builtin| builtin.hook_name() == hook)
                         .map(move |builtin| (builtin, root.to_path_buf()))
                 });
+
                 for pending in merge_dir(builtins, list_sorted_files(&dir)) {
                     steps.push(materialize(pending, &mut resources, app)?);
                 }
@@ -189,8 +195,10 @@ fn resolve_sh() -> Result<PathBuf, AppError> {
         && output.status.success()
     {
         let stdout = String::from_utf8_lossy(&output.stdout);
+
         if let Some(first) = stdout.lines().next() {
             let path = PathBuf::from(first.trim());
+
             if path.is_file() {
                 return Ok(path);
             }
@@ -201,10 +209,13 @@ fn resolve_sh() -> Result<PathBuf, AppError> {
         && output.status.success()
     {
         let stdout = String::from_utf8_lossy(&output.stdout);
+
         for line in stdout.lines() {
             let git_exe = PathBuf::from(line.trim());
+
             if let Some(git_root) = git_exe.ancestors().nth(2) {
                 let sh = git_root.join("usr").join("bin").join("sh.exe");
+
                 if sh.is_file() {
                     return Ok(sh);
                 }

@@ -2,21 +2,25 @@ use crate::error::AppError;
 
 fn single_line<'a>(value: &'a str, label: &str) -> Result<&'a str, AppError> {
     let value = value.trim();
+
     if value.is_empty() || value.contains(['\r', '\n']) {
         return Err(AppError::InvalidArgument(format!(
             "{label} must be one non-empty line"
         )));
     }
+
     Ok(value)
 }
 
 fn token<'a>(value: &'a str, label: &str) -> Result<&'a str, AppError> {
     let value = single_line(value, label)?;
+
     if value.contains(['(', ')', ':']) {
         return Err(AppError::InvalidArgument(format!(
             "{label} must not contain (, ) or :"
         )));
     }
+
     Ok(value)
 }
 

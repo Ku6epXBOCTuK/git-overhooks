@@ -42,9 +42,11 @@ pub(crate) fn command_fix_perms(args: &FixPermsArgs, app: &AppPaths) -> Result<(
     use tracing::info;
 
     let mut changed = 0;
+
     for root in roots_for(app.dir(), args.path.as_deref()) {
         changed += crate::permissions::add_exec_bits(&root)?;
     }
+
     info!("Fixed executable bit on {changed} scripts");
     Ok(())
 }

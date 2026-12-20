@@ -6,12 +6,15 @@ fn reads_staged_content_not_worktree() {
 
     let app_dir = std::env::temp_dir().join(format!("goh-test-app-{}", std::process::id()));
     let root = std::env::temp_dir().join(format!("goh-staged-{}", std::process::id()));
+
     if root.exists() {
         let _ = std::fs::remove_dir_all(&root);
     }
+
     if app_dir.exists() {
         let _ = std::fs::remove_dir_all(&app_dir);
     }
+
     std::fs::create_dir_all(&root).unwrap();
     let app = goh_core::AppPaths::new(app_dir);
 

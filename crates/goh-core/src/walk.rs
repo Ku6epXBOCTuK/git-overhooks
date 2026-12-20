@@ -40,9 +40,11 @@ pub(crate) fn collect(root: &Path, ignores: &mut Ignores) -> WalkResult {
                 if path.is_dir() {
                     continue;
                 }
+
                 if ignores.matches(&rel) || is_too_big(&path) {
                     continue;
                 }
+
                 files.insert(rel);
                 continue;
             }
@@ -51,10 +53,12 @@ pub(crate) fn collect(root: &Path, ignores: &mut Ignores) -> WalkResult {
                 if ignores.matches(&rel) {
                     continue;
                 }
+
                 if is_repository(&path) {
                     skipped.push(rel);
                     continue;
                 }
+
                 // NOTE: the root .gitignore and .gohignore are already
                 // loaded, nested ones are picked up as the walk reaches
                 // their directories.
@@ -116,10 +120,12 @@ impl NestedFilter {
             if self.repositories.contains(&dir) {
                 return relative(root, &dir);
             }
+
             if self.checked.insert(dir.clone()) && is_repository(&dir) {
                 self.repositories.insert(dir.clone());
                 return relative(root, &dir);
             }
+
             let Some(parent) = dir.parent() else {
                 break;
             };
@@ -156,9 +162,11 @@ mod tests {
 
     fn write(dir: &Path, name: &str, text: &str) {
         let path = dir.join(name);
+
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).unwrap();
         }
+
         std::fs::write(path, text).unwrap();
     }
 

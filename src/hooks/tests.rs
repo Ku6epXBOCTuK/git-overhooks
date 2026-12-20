@@ -88,6 +88,7 @@ fn builtin_names_cover_every_check_and_action() {
             Some(Builtin::Check(check))
         );
     }
+
     for action in Action::ALL {
         assert_eq!(action.hook_name(), "post-commit");
         assert_eq!(
@@ -95,10 +96,13 @@ fn builtin_names_cover_every_check_and_action() {
             Some(Builtin::Action(action))
         );
     }
+
     let names: Vec<&str> = Builtin::ALL.into_iter().map(Builtin::name).collect();
+
     for name in ["comments", "ascii", "tasks"] {
         assert!(names.contains(&name), "{name}");
     }
+
     assert!(!names.contains(&"format"));
 }
 

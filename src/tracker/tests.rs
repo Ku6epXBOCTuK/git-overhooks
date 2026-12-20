@@ -60,6 +60,7 @@ impl TestServer {
         let thread_stop = Arc::clone(&stop);
         let thread = thread::spawn(move || {
             let mut responses = responses.into_iter();
+
             while !thread_stop.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
@@ -99,6 +100,7 @@ impl TestServer {
 
     fn shutdown(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
+
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -118,6 +120,7 @@ fn read_request(stream: &mut TcpStream) -> RecordedRequest {
         let read = stream.read(&mut chunk).unwrap();
         assert!(read > 0, "request ended before the headers");
         data.extend_from_slice(&chunk[..read]);
+
         if let Some(position) = data.windows(4).position(|window| window == b"\r\n\r\n") {
             break position + 4;
         }
@@ -140,6 +143,7 @@ fn read_request(stream: &mut TcpStream) -> RecordedRequest {
         .iter()
         .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
         .map_or(0, |(_, value)| value.parse::<usize>().unwrap());
+
     while data.len() < header_end + length {
         let read = stream.read(&mut chunk).unwrap();
         assert!(read > 0, "request ended before the body");
@@ -224,9 +228,11 @@ impl RepoFixture {
         let root = base.join("repo");
         let config = base.join("config");
         let no_hooks = base.join("no-hooks");
+
         for dir in [&root, &config, &no_hooks] {
             fs::create_dir_all(dir).unwrap();
         }
+
         git(&root, &["init", "-q"]);
         git(&root, &["config", "user.email", "test@example.com"]);
         git(&root, &["config", "user.name", "Test User"]);
@@ -252,9 +258,11 @@ impl RepoFixture {
 
     fn credentials(&self, entries: &[(&str, &str)]) {
         let mut text = String::from("[tracker.tokens]\n");
+
         for (key, token) in entries {
             writeln!(text, "{key:?} = {token:?}").unwrap();
         }
+
         self.credentials_raw(&text);
     }
 

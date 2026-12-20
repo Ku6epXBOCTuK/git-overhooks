@@ -12,11 +12,14 @@ pub(crate) struct Group {
 
 fn file_from_header(line: &str, prefix: &str, strip: &str) -> Option<String> {
     let rest = line.strip_prefix(prefix)?;
+
     if rest == "/dev/null" {
         return None;
     }
+
     let rest = rest.strip_prefix(strip).unwrap_or(rest);
     let rest = rest.trim_matches('"').split('\t').next().unwrap_or(rest);
+
     if rest.is_empty() {
         None
     } else {
@@ -50,8 +53,10 @@ pub(crate) fn groups(diff: &[u8]) -> Result<Vec<Group>, AppError> {
             file.clear();
             continue;
         }
+
         if line.starts_with("@@ ") {
             push_group(&mut result, &mut group);
+
             if let Some((old, new)) = starts(line) {
                 group = Some(Group {
                     file: file.clone(),
@@ -61,16 +66,20 @@ pub(crate) fn groups(diff: &[u8]) -> Result<Vec<Group>, AppError> {
                     added: Vec::new(),
                 });
             }
+
             continue;
         }
+
         if let Some(current) = group.as_mut() {
             if let Some(text) = line.strip_prefix('-') {
                 current.removed.push(text.to_string());
             } else if let Some(text) = line.strip_prefix('+') {
                 current.added.push(text.to_string());
             }
+
             continue;
         }
+
         if let Some(name) = file_from_header(line, "+++ ", "b/") {
             file = name;
         } else if file.is_empty()
@@ -79,6 +88,7 @@ pub(crate) fn groups(diff: &[u8]) -> Result<Vec<Group>, AppError> {
             file = name;
         }
     }
+
     push_group(&mut result, &mut group);
 
     Ok(result)

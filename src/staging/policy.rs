@@ -55,14 +55,17 @@ impl FilePolicy {
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or_default();
+
         if is_whole_file(name) {
             return Self::WholeFile;
         }
+
         if let Some(language) = Language::from_path(path)
             && let Some(family) = family(language)
         {
             return Self::Source(family);
         }
+
         Self::Review
     }
 }

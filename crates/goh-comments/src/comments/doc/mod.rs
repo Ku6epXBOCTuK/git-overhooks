@@ -293,6 +293,7 @@ mod tests {
             &[" | `arg` | the value |"],
             &[" use `foo` here"],
         ];
+
         for lines in cases {
             assert!(rust_signal(&contents(lines)).is_some(), "{lines:?}");
         }
@@ -340,6 +341,7 @@ mod tests {
         ] {
             assert!(is_public_rust_declaration(Some(line)), "{line}");
         }
+
         for line in [
             "fn f() {}",
             "let x = 1;",
@@ -351,6 +353,7 @@ mod tests {
         ] {
             assert!(!is_public_rust_declaration(Some(line)), "{line}");
         }
+
         assert!(!is_public_rust_declaration(None));
     }
 

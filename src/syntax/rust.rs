@@ -22,6 +22,7 @@ impl LineIndex {
         let mut lines = Vec::new();
         let mut start = 0usize;
         let bytes = source.as_bytes();
+
         while start < bytes.len() {
             let end = bytes[start..]
                 .iter()
@@ -30,6 +31,7 @@ impl LineIndex {
             lines.push((start, end));
             start = end + 1;
         }
+
         Self { lines }
     }
 
@@ -92,6 +94,7 @@ impl Collector<'_> {
         if span.start >= span.end {
             return None;
         }
+
         let index = self.nodes.len();
         self.nodes.push(SyntaxNode {
             kind,
@@ -169,10 +172,12 @@ fn pattern_is_destructuring(pattern: &syn::Pat) -> bool {
 fn member_chain_start(collector: &Collector<'_>, expr: &syn::ExprField) -> usize {
     let mut start = collector.token_range(expr.dot_token.span).start;
     let mut base = &expr.base;
+
     while let syn::Expr::Field(inner) = &**base {
         start = collector.token_range(inner.dot_token.span).start;
         base = &inner.base;
     }
+
     start
 }
 
@@ -188,6 +193,7 @@ impl<'ast> Visit<'ast> for Collector<'_> {
 
     fn visit_macro(&mut self, mac: &'ast syn::Macro) {
         self.add(NodeKind::MacroBody, self.range(mac));
+
         if let Ok(expressions) =
             Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated.parse2(mac.tokens.clone())
         {
@@ -201,6 +207,7 @@ impl<'ast> Visit<'ast> for Collector<'_> {
         if field.colon_token.is_none() {
             return;
         }
+
         syn::visit::visit_field_value(self, field);
     }
 
@@ -208,6 +215,7 @@ impl<'ast> Visit<'ast> for Collector<'_> {
         if field.colon_token.is_none() {
             return;
         }
+
         syn::visit::visit_field_pat(self, field);
     }
 
@@ -228,6 +236,7 @@ impl<'ast> Visit<'ast> for Collector<'_> {
             let range = self.item_span(&item.attrs, self.range(item));
             self.add(NodeKind::Import, range);
         }
+
         syn::visit::visit_item_mod(self, item);
     }
 
@@ -331,10 +340,12 @@ impl<'ast> Visit<'ast> for Collector<'_> {
         };
         let container = self.push_anchored(NodeKind::Statement, range, anchor);
         let previous = self.enter(container);
+
         if pattern_is_destructuring(&local.pat) {
             let range = self.range(&local.pat);
             self.add(NodeKind::Destructuring, range);
         }
+
         syn::visit::visit_local(self, local);
         self.leave(previous);
     }
@@ -380,6 +391,7 @@ pub(super) fn parse(source: &str) -> Option<SyntaxModel> {
     if source.starts_with('\u{feff}') || (source.starts_with("#!") && !source.starts_with("#![")) {
         return None;
     }
+
     let file = syn::parse_file(source).ok()?;
     let lines = LineIndex::new(source);
     let mut collector = Collector {
