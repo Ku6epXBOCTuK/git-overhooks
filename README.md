@@ -196,6 +196,11 @@ git diff --exit-code
 Use `goh-blank --check` to report spacing differences without rewriting files,
 and `goh-blank --staged` to read the staged content from the git index.
 
+Consecutive imports, bodyless module declarations, constant and static items,
+`let` statements and simple statements keep the blank-line grouping you wrote:
+no blank line stays tight, one or more collapse to one. Hard syntax boundaries
+get one blank line. `goh-blank --help` lists all rules.
+
 ## Add your own hook
 
 Put a POSIX script in the folder for the hook, for example

@@ -206,12 +206,14 @@ pub(crate) fn extract(source: &str, lines: &LineIndex<'_>) -> Result<Vec<List>, 
     let allocator = Allocator::default();
     let source_type = SourceType::from_path("input.tsx").map_err(|error| error.to_string())?;
     let parsed = Parser::new(&allocator, source, source_type).parse();
+
     if parsed.fatal_error || !parsed.diagnostics.is_empty() {
         return Err(parsed
             .diagnostics
             .first()
             .map_or_else(|| "parse failed".to_string(), ToString::to_string));
     }
+
     let mut collector = Collector {
         source,
         lines,

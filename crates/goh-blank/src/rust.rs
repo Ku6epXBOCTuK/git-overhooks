@@ -27,11 +27,7 @@ impl Collector<'_> {
             .into_iter()
             .map(|item| Item {
                 span: self.span(item),
-                kind: if matches!(item, syn::Item::Use(_) | syn::Item::ExternCrate(_)) {
-                    ItemKind::Import
-                } else {
-                    ItemKind::Item
-                },
+                kind: module_item_kind(item),
             })
             .collect()
     }
@@ -54,6 +50,15 @@ impl Collector<'_> {
 
     fn container(&self, brace: &syn::token::Brace) -> Option<Container> {
         find_container(self.source, self.lines.span_range(brace.span.join()))
+    }
+}
+
+fn module_item_kind(item: &syn::Item) -> ItemKind {
+    match item {
+        syn::Item::Use(_) | syn::Item::ExternCrate(_) => ItemKind::Import,
+        syn::Item::Mod(module) if module.content.is_none() => ItemKind::Module,
+        syn::Item::Const(_) | syn::Item::Static(_) => ItemKind::Constant,
+        _ => ItemKind::Item,
     }
 }
 
@@ -137,6 +142,7 @@ impl<'ast> Visit<'ast> for Collector<'_> {
                 container: self.container(brace),
             });
         }
+
         syn::visit::visit_item_mod(self, item);
     }
 }

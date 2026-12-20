@@ -105,6 +105,7 @@ fn supported(language: Language) -> bool {
 
 fn newline(source: &str) -> &'static str {
     let bytes = source.as_bytes();
+
     match bytes.iter().position(|byte| *byte == b'\n') {
         Some(index) if index > 0 && bytes[index - 1] == b'\r' => "\r\n",
         _ => "\n",
@@ -164,6 +165,7 @@ pub fn format_source(language: Language, source: &str) -> Result<FormatResult, F
     if !supported(language) {
         return Err(FormatError::Parse("unsupported language".to_string()));
     }
+
     format_with_bom(language, source)
 }
 
@@ -171,6 +173,7 @@ fn spacing_findings(file: &str, result: &FormatResult, original: &str) -> Vec<Fi
     if result.output == original {
         return Vec::new();
     }
+
     let changes = if result.changes.is_empty() {
         vec![SpacingChange {
             line: 1,
@@ -204,6 +207,7 @@ pub fn check(root: &Path, selection: &Selection) -> Result<Report, Error> {
             if !supported(language) {
                 return Vec::new();
             }
+
             match format_source(language, source) {
                 Ok(result) => spacing_findings(file, &result, source),
                 Err(FormatError::Parse(message)) => vec![FileIssue::Parse(ParseFailure {
@@ -216,6 +220,7 @@ pub fn check(root: &Path, selection: &Selection) -> Result<Report, Error> {
 
     let mut findings = Vec::new();
     let mut parse_failures = Vec::new();
+
     for issue in outcome.findings {
         match issue {
             FileIssue::Finding(finding) => findings.push(finding),
@@ -244,6 +249,7 @@ pub fn rewrite(root: &Path, files: &SelectedFiles) -> Result<Report, Error> {
             if !supported(language) {
                 return (None, Vec::new());
             }
+
             match format_source(language, source) {
                 Ok(result) => {
                     if result.output == source {
@@ -264,6 +270,7 @@ pub fn rewrite(root: &Path, files: &SelectedFiles) -> Result<Report, Error> {
     )?;
 
     let mut parse_failures = Vec::new();
+
     for issue in outcome.findings {
         if let FileIssue::Parse(failure) = issue {
             parse_failures.push(failure);
@@ -288,6 +295,7 @@ fn describe_spacing(expected: Spacing) -> &'static str {
     match expected {
         Spacing::Tight => "expected no blank line",
         Spacing::Blank => "expected a blank line",
+        Spacing::Preserve => "expected preserved grouping",
     }
 }
 
@@ -303,12 +311,15 @@ pub fn print_report(report: &Report) {
                 describe_spacing(finding.expected)
             );
         }
+
         for failure in &report.parse_failures {
             println!("[goh] {}: parse failed: {}", failure.file, failure.message);
         }
+
         for file in &report.broken_encoding {
             println!("[goh] {file}: not valid UTF-8, skipped (broken encoding? re-save as UTF-8)");
         }
+
         println!("[goh] {issues} issue(s) found");
     } else if report.mode == Mode::Write && !report.rewritten_files.is_empty() {
         println!(
@@ -328,6 +339,7 @@ pub fn print_report(report: &Report) {
 pub fn help() -> String {
     let mut rust_extensions = Vec::new();
     let mut js_extensions = Vec::new();
+
     for (language, extension) in Language::extensions() {
         match language {
             Language::Rust => rust_extensions.push(extension),
@@ -335,6 +347,7 @@ pub fn help() -> String {
             _ => {}
         }
     }
+
     let rust = rust_extensions.join(" ");
     let js = js_extensions.join(" ");
 
@@ -360,26 +373,28 @@ MODES
   --staged conflicts with --write.
 
 RULES
-  Rust module: consecutive use and extern crate items are tight; every other
-  item is a separate paragraph. impl and trait members are separate paragraphs.
+  Rust module: use and extern crate items, bodyless mod declarations and
+  const/static items keep existing blank-line grouping; every other item is a
+  separate paragraph. impl and trait members are separate paragraphs.
 
-  Rust blocks: consecutive let statements are one paragraph; consecutive simple
-  expressions (including return, break, continue and yield) are one paragraph;
-  each control-flow construct (if, match, for, while, loop, unsafe, async,
-  block and const block) is its own paragraph; nested items are isolated.
+  Rust blocks: let statements and simple expressions (including return, break,
+  continue and yield) keep existing blank-line grouping among themselves; each
+  control-flow construct (if, match, for, while, loop, unsafe, async, block and
+  const block) is its own paragraph; nested items are isolated.
 
-  JS/TS: consecutive imports are one paragraph; consecutive variable
-  declarations are one paragraph; consecutive expression, return, throw, break
-  and continue statements are one paragraph; control-flow statements and
-  function, class, interface, type and enum declarations are isolated.
-  Class methods are isolated; class properties can group.
+  JS/TS: imports and variable declarations, and simple statements (expression,
+  return, throw, break and continue) keep existing blank-line grouping among
+  themselves; class properties keep existing blank-line grouping; control-flow
+  statements and function, class, interface, type and enum declarations are
+  isolated. Class methods are isolated.
 
-  Within a paragraph: no blank lines. Between paragraphs: one blank line.
-  Extra blank lines collapse to one. No blank line directly after {{ or before }}.
-  Comments on the same line stay with the previous statement. A comment block
-  directly above a statement belongs to that statement. A comment block
-  separated by a blank line is a section boundary with one blank line around it.
-  Doc comments and attributes stay with their item.
+  In a soft group, no blank line stays tight; one or more blank lines collapse
+  to one. Hard boundaries force one blank line. Extra blank lines collapse to
+  one. No blank line directly after {{ or before }}. Comments on the same line
+  stay with the previous statement. A comment block directly above a statement
+  belongs to that statement. A comment block separated by a blank line is a
+  section boundary with one blank line around it. Doc comments and attributes
+  stay with their item.
 
   Spacing inside nested blocks is formatted the same way. Line endings (LF or
   CRLF) and a UTF-8 BOM are preserved. Only whitespace between sibling statements
@@ -407,23 +422,30 @@ mod tests {
     }
 
     #[test]
-    fn rust_module_imports_are_tight_and_items_are_separate() {
-        let source = "use a::b;\n\n\nuse c::d;\nfn one() {}\n\n\nstruct Two;\n";
-        let expected = "use a::b;\nuse c::d;\n\nfn one() {}\n\nstruct Two;\n";
+    fn rust_module_preserves_soft_groups_and_separates_items() {
+        let source = "use std::fmt;\nuse std::io;\n\nuse crate::x;\n\n\nuse serde::X;\nfn one() {}\n\n\nmod alpha;\nmod beta;\n\nmod gamma;\n\nconst A: i32 = 1;\nconst B: i32 = 2;\n\npub const C: u8 = 3;\npub const D: u8 = 4;\n\n\nstruct Two;\n";
+        let expected = "use std::fmt;\nuse std::io;\n\nuse crate::x;\n\nuse serde::X;\n\nfn one() {}\n\nmod alpha;\nmod beta;\n\nmod gamma;\n\nconst A: i32 = 1;\nconst B: i32 = 2;\n\npub const C: u8 = 3;\npub const D: u8 = 4;\n\nstruct Two;\n";
         assert_eq!(format_rs(source), expected);
     }
 
     #[test]
-    fn rust_block_groups_lets_simples_and_isolates_compound_statements() {
-        let source = "fn f() {\n    let a = 1;\n\n    let b = 2;\n    a + b;\n    if a > b {\n        work();\n    }\n    return;\n}\n";
-        let expected = "fn f() {\n    let a = 1;\n    let b = 2;\n\n    a + b;\n\n    if a > b {\n        work();\n    }\n\n    return;\n}\n";
+    fn rust_inline_mod_is_a_separate_paragraph() {
+        let source = "mod alpha;\n\nmod beta;\nmod inline {\n    fn f() {}\n}\n";
+        let expected = "mod alpha;\n\nmod beta;\n\nmod inline {\n    fn f() {}\n}\n";
+        assert_eq!(format_rs(source), expected);
+    }
+
+    #[test]
+    fn rust_block_preserves_let_and_simple_groups_and_isolates_compounds() {
+        let source = "fn f() {\n    let a = 1;\n\n    let b = 2;\n    let c = 3;\n\n\n    a + b;\n    c;\n    if a > b {\n        work();\n    }\n    return;\n}\n";
+        let expected = "fn f() {\n    let a = 1;\n\n    let b = 2;\n    let c = 3;\n\n    a + b;\n    c;\n\n    if a > b {\n        work();\n    }\n\n    return;\n}\n";
         assert_eq!(format_rs(source), expected);
     }
 
     #[test]
     fn rust_collapses_extra_blank_lines_and_container_boundaries() {
         let source = "fn f() {\n\n\n    let a = 1;\n\n\n\n    let b = 2;\n\n\n}\n";
-        let expected = "fn f() {\n    let a = 1;\n    let b = 2;\n}\n";
+        let expected = "fn f() {\n    let a = 1;\n\n    let b = 2;\n}\n";
         assert_eq!(format_rs(source), expected);
     }
 
@@ -451,21 +473,21 @@ mod tests {
     #[test]
     fn js_groups_imports_variables_and_simples() {
         let source = "import a from 'a';\n\n\nimport b from 'b';\nconst x = 1;\n\nconst y = 2;\nconsole.log(x + y);\nfoo();\nif (x) {\n  bar();\n}\nfunction g() {\n  return x;\n}\n";
-        let expected = "import a from 'a';\nimport b from 'b';\n\nconst x = 1;\nconst y = 2;\n\nconsole.log(x + y);\nfoo();\n\nif (x) {\n  bar();\n}\n\nfunction g() {\n  return x;\n}\n";
+        let expected = "import a from 'a';\n\nimport b from 'b';\n\nconst x = 1;\n\nconst y = 2;\nconsole.log(x + y);\nfoo();\n\nif (x) {\n  bar();\n}\n\nfunction g() {\n  return x;\n}\n";
         assert_eq!(format_js(source), expected);
     }
 
     #[test]
     fn js_class_methods_are_isolated_and_properties_group() {
         let source = "class C {\n  a = 1;\n\n  b = 2;\n\n\n  m() {\n    return this.a;\n  }\n  n() {\n    return this.b;\n  }\n}\n";
-        let expected = "class C {\n  a = 1;\n  b = 2;\n\n  m() {\n    return this.a;\n  }\n\n  n() {\n    return this.b;\n  }\n}\n";
+        let expected = "class C {\n  a = 1;\n\n  b = 2;\n\n  m() {\n    return this.a;\n  }\n\n  n() {\n    return this.b;\n  }\n}\n";
         assert_eq!(format_js(source), expected);
     }
 
     #[test]
     fn js_preserves_strings_templates_jsx_and_multiline_expressions() {
         let source = "function f() {\n  const s = `a\n\nb`;\n  const el = <div>\n\n    text\n\n  </div>;\n  const x = call(\n\n    1,\n\n  );\n  return s;\n}\n";
-        let expected = "function f() {\n  const s = `a\n\nb`;\n  const el = <div>\n\n    text\n\n  </div>;\n  const x = call(\n\n    1,\n\n  );\n\n  return s;\n}\n";
+        let expected = "function f() {\n  const s = `a\n\nb`;\n  const el = <div>\n\n    text\n\n  </div>;\n  const x = call(\n\n    1,\n\n  );\n  return s;\n}\n";
         assert_eq!(format_js(source), expected);
     }
 
@@ -479,7 +501,7 @@ mod tests {
     #[test]
     fn preserves_crlf_and_bom() {
         let source = "\u{feff}fn f() {\r\n    let a = 1;\r\n\r\n    let b = 2;\r\n}\r\n";
-        let expected = "\u{feff}fn f() {\r\n    let a = 1;\r\n    let b = 2;\r\n}\r\n";
+        let expected = "\u{feff}fn f() {\r\n    let a = 1;\r\n\r\n    let b = 2;\r\n}\r\n";
         assert_eq!(format_rs(source), expected);
     }
 
@@ -596,6 +618,7 @@ mod tests {
     fn help_lists_every_checked_extension() {
         let help = help();
         let tokens: Vec<&str> = help.split_whitespace().collect();
+
         for (language, extension) in Language::extensions() {
             if language == Language::JsTs || language == Language::Rust {
                 assert!(

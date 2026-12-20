@@ -3,6 +3,8 @@ use crate::lines::ByteSpan;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ItemKind {
     Import,
+    Module,
+    Constant,
     Declaration,
     Simple,
     Compound,
@@ -44,9 +46,11 @@ pub(crate) fn find_container(source: &str, span: ByteSpan) -> Option<Container> 
     let slice = &bytes[start..end];
     let open_offset = slice.iter().position(|byte| *byte == b'{')?;
     let close_offset = slice.iter().rposition(|byte| *byte == b'}')?;
+
     if open_offset >= close_offset {
         return None;
     }
+
     Some(Container {
         open: start + open_offset,
         close: start + close_offset,

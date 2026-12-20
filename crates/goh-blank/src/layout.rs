@@ -8,15 +8,32 @@ use crate::outline::{ItemKind, List, ListContext};
 pub enum Spacing {
     Tight,
     Blank,
+    Preserve,
 }
 
 impl Spacing {
+    fn resolve(self, grouping: Grouping) -> Self {
+        match self {
+            Self::Preserve => match grouping {
+                Grouping::Tight => Self::Tight,
+                Grouping::Separated => Self::Blank,
+            },
+            other => other,
+        }
+    }
+
     fn blank_lines(self) -> usize {
         match self {
-            Self::Tight => 0,
+            Self::Tight | Self::Preserve => 0,
             Self::Blank => 1,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Grouping {
+    Tight,
+    Separated,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,20 +82,25 @@ fn spacing(context: ListContext, previous: ItemKind, next: ItemKind) -> Spacing 
     if matches!(context, ListContext::Impl | ListContext::Trait) {
         return Spacing::Blank;
     }
+
     match (previous, next) {
         (ItemKind::Import, ItemKind::Import)
-        | (ItemKind::Declaration, ItemKind::Declaration)
-        | (ItemKind::Simple, ItemKind::Simple) => Spacing::Tight,
+        | (ItemKind::Module, ItemKind::Module)
+        | (ItemKind::Constant, ItemKind::Constant)
+        | (ItemKind::Declaration | ItemKind::Simple, ItemKind::Declaration | ItemKind::Simple) => {
+            Spacing::Preserve
+        }
         _ => Spacing::Blank,
     }
 }
 
-struct Blocks<'a> {
+struct GapBlocks<'a> {
     lines: &'a LineIndex<'a>,
     blocks: Vec<(usize, usize)>,
+    grouping: Grouping,
 }
 
-impl<'a> Blocks<'a> {
+impl<'a> GapBlocks<'a> {
     fn new(
         lines: &'a LineIndex<'a>,
         start_line: usize,
@@ -87,10 +109,14 @@ impl<'a> Blocks<'a> {
     ) -> Self {
         let mut blocks: Vec<(usize, usize)> = Vec::new();
         let mut current: Option<(usize, usize)> = None;
+        let mut grouping = Grouping::Tight;
 
         for line in start_line..end_line {
             let is_protected = protected.get(line - start_line).copied().unwrap_or(false);
+
             if lines.is_blank(line) && !is_protected {
+                grouping = Grouping::Separated;
+
                 if let Some(block) = current.take() {
                     blocks.push(block);
                 }
@@ -100,11 +126,16 @@ impl<'a> Blocks<'a> {
                 current = Some((line, line));
             }
         }
+
         if let Some(block) = current {
             blocks.push(block);
         }
 
-        Self { lines, blocks }
+        Self {
+            lines,
+            blocks,
+            grouping,
+        }
     }
 
     fn attached_to_next(&self, next_line: usize) -> bool {
@@ -123,6 +154,7 @@ impl<'a> Blocks<'a> {
         newline: &str,
     ) -> Option<(String, Spacing)> {
         let mut replacement = String::new();
+        let base = base.resolve(self.grouping);
         let attached_last = self.attached_to_next(next_line);
         let after_open = kind.after_open();
         let before_close = kind.before_close();
@@ -138,9 +170,11 @@ impl<'a> Blocks<'a> {
             } else {
                 1
             };
+
             for _ in 0..before {
                 replacement.push_str(newline);
             }
+
             for line in *start..=*end {
                 replacement.push_str(self.lines.raw_line(line));
             }
@@ -155,11 +189,13 @@ impl<'a> Blocks<'a> {
         } else {
             usize::from(!(attached_last || before_close))
         };
+
         for _ in 0..after {
             replacement.push_str(newline);
         }
 
         let original = &source[range];
+
         if replacement == original {
             return None;
         }
@@ -195,6 +231,7 @@ impl Formatter<'_> {
 
         while index < end {
             let byte = bytes[index];
+
             if byte == b'\n' {
                 if line >= start_line
                     && line < end_line
@@ -203,19 +240,25 @@ impl Formatter<'_> {
                 {
                     *slot = true;
                 }
+
                 line += 1;
                 index += 1;
                 continue;
             }
+
             let next = bytes.get(index + 1).copied();
+
             if depth == 0 {
                 if byte == b'/' && next == Some(b'/') {
                     index += 2;
+
                     while index < end && bytes[index] != b'\n' {
                         index += 1;
                     }
+
                     continue;
                 }
+
                 if byte == b'/' && next == Some(b'*') {
                     depth = 1;
                     index += 2;
@@ -230,8 +273,10 @@ impl Formatter<'_> {
                 index += 2;
                 continue;
             }
+
             index += 1;
         }
+
         protected
     }
 
@@ -249,7 +294,7 @@ impl Formatter<'_> {
 
         let range = self.lines.edit_range(previous_line + 1, next_line);
         let protected = self.protected_lines(scan, previous_line + 1, next_line);
-        let blocks = Blocks::new(self.lines, previous_line + 1, next_line, &protected);
+        let blocks = GapBlocks::new(self.lines, previous_line + 1, next_line, &protected);
         let Some((replacement, expected)) = blocks.render(
             self.source,
             range.clone(),
@@ -282,6 +327,7 @@ impl Formatter<'_> {
         if let Some(container) = list.container {
             let open_line = self.lines.line_of(container.open);
             let close_line = self.lines.line_of(container.close);
+
             if let Some(first) = list.items.first() {
                 let first_start = self.lines.line_of(first.span.start);
                 self.push_gap(
@@ -300,6 +346,7 @@ impl Formatter<'_> {
                     GapKind::EmptyContainer,
                 );
             }
+
             if let Some(last) = list.items.last() {
                 let (_, last_end) = Self::guard(last.span);
                 let last_line = self.lines.line_of(last_end);
@@ -356,15 +403,18 @@ pub(crate) fn format(
     let mut output = String::with_capacity(source.len());
     let mut changes = Vec::new();
     let mut cursor = 0usize;
+
     for edit in formatter.edits {
         if edit.range.start < cursor {
             continue;
         }
+
         output.push_str(&source[cursor..edit.range.start]);
         output.push_str(&edit.replacement);
         cursor = edit.range.end;
         changes.push(edit.change);
     }
+
     output.push_str(&source[cursor..]);
 
     Formatted { output, changes }
