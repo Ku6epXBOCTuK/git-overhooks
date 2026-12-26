@@ -220,6 +220,28 @@ fn commit_rejects_unknown_type() {
 }
 
 #[test]
+fn external_command_keeps_arguments_verbatim() {
+    let cli = Cli::try_parse_from(["goh", "comments", "--staged", "a b"]).unwrap();
+
+    match cli.command {
+        Commands::External(args) => {
+            assert_eq!(args, ["comments", "--staged", "a b"]);
+        }
+        _ => panic!("unknown command must be captured as an alias"),
+    }
+}
+
+#[test]
+fn verbosity_before_alias_is_parsed_by_goh() {
+    let cli = Cli::try_parse_from(["goh", "-v", "fix", "bug", "--amend"]).unwrap();
+
+    match cli.command {
+        Commands::External(args) => assert_eq!(args, ["fix", "bug", "--amend"]),
+        _ => panic!("unknown command must be captured as an alias"),
+    }
+}
+
+#[test]
 fn commit_help_examples_arguments_and_hooks() {
     let mut command = Cli::command();
     let help = command

@@ -55,6 +55,29 @@ goh ignore tasks             # disable tracker task closing in this repository
 goh ignore --list            # show ignore rules
 ```
 
+## Aliases
+
+Set command shortcuts in the user config `~/.config/goh/goh.toml`:
+
+```toml
+[aliases]
+comments = "goh-comments"
+ascii = "goh-ascii"
+blank = "goh-blank"
+fix = "goh commit fix"
+```
+
+An alias name is any command that is not a built-in `goh` subcommand. Its value
+is split on whitespace into command words; all arguments after the alias name
+are appended unchanged. `goh comments --staged` runs `goh-comments --staged`,
+and `goh fix "bug" parser --amend` runs `goh commit fix "bug" parser --amend`.
+
+The alias inherits stdin, stdout and stderr and returns its exit code, so
+redirects in the caller's shell behave the same as a direct call. Aliases do not
+run through a shell: pipes, redirects and variables belong in the caller's
+command, not in the alias value. An alias value must not call the same alias
+again.
+
 ## Where to read current information
 
 Detailed rules, flags, and the config format are in command help. The help is

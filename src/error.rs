@@ -49,6 +49,9 @@ pub(crate) enum AppError {
     #[error("git commit failed with exit code {0}")]
     CommitFailed(FailureCode),
 
+    #[error("alias command failed with exit code {0}")]
+    AliasFailed(FailureCode),
+
     #[error("Invalid config file {path}: {message}")]
     Config { path: String, message: String },
 
@@ -105,7 +108,9 @@ impl From<FailureCode> for ExitCode {
 impl AppError {
     fn exit_code(&self) -> ExitCode {
         match self {
-            Self::HookFailed(code) | Self::CommitFailed(code) => ExitCode::from(*code),
+            Self::HookFailed(code) | Self::CommitFailed(code) | Self::AliasFailed(code) => {
+                ExitCode::from(*code)
+            }
             Self::HooksPathMissing | Self::HooksPathDrift { .. } => {
                 ExitCode::from(AppExitCode::HooksPathDrift)
             }
@@ -142,7 +147,9 @@ impl Termination for Exit {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 match &err {
-                    AppError::HookFailed(_) | AppError::CommitFailed(_) => {}
+                    AppError::HookFailed(_)
+                    | AppError::CommitFailed(_)
+                    | AppError::AliasFailed(_) => {}
                     AppError::HooksPathMissing | AppError::HooksPathDrift { .. } => {
                         eprintln!("{err}");
                     }

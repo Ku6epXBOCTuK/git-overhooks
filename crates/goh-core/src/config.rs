@@ -8,6 +8,7 @@ use crate::Error;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Section {
+    Aliases,
     Comments,
     Hooks,
     HooksPath,
@@ -17,6 +18,7 @@ pub enum Section {
 impl Section {
     const fn key(self) -> &'static str {
         match self {
+            Self::Aliases => "aliases",
             Self::Comments => "comments",
             Self::Hooks => "hooks",
             Self::HooksPath => "hooks_path",
@@ -28,6 +30,8 @@ impl Section {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FileSections {
+    #[serde(default)]
+    aliases: Option<toml::Value>,
     #[serde(default)]
     comments: Option<toml::Value>,
     #[serde(default)]
@@ -58,6 +62,7 @@ pub fn read_section<T: DeserializeOwned>(
         message: err.to_string(),
     })?;
     let value = match section {
+        Section::Aliases => file.aliases,
         Section::Comments => file.comments,
         Section::Hooks => file.hooks,
         Section::HooksPath => file.hooks_path,
@@ -132,6 +137,25 @@ mod tests {
 
         let error = read_section::<Probe>(&path, Section::Hooks).unwrap_err();
         assert!(error.to_string().contains("unknown"), "{error}");
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn reads_aliases_section() {
+        let path = std::env::temp_dir().join(format!("goh-config-aliases-{}", std::process::id()));
+        std::fs::write(
+            &path,
+            "[aliases]\ncomments = \"goh-comments\"\nfix = \"goh commit fix\"\n",
+        )
+        .unwrap();
+
+        let aliases =
+            read_section::<std::collections::BTreeMap<String, String>>(&path, Section::Aliases)
+                .unwrap()
+                .unwrap();
+        assert_eq!(aliases["comments"], "goh-comments");
+        assert_eq!(aliases["fix"], "goh commit fix");
 
         let _ = std::fs::remove_file(&path);
     }

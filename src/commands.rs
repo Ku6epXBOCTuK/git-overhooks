@@ -1,4 +1,7 @@
+use std::ffi::OsString;
+
 use crate::{
+    commands::aliases::command_alias,
     commands::auto::{AutoArgs, command_auto},
     commands::check::{CheckArgs, command_check},
     commands::commit::{CommitArgs, command_commit},
@@ -14,6 +17,7 @@ use clap::{Parser, Subcommand};
 use clap_verbosity_flag::Verbosity;
 use goh_core::AppPaths;
 
+mod aliases;
 mod auto;
 mod check;
 mod commit;
@@ -30,6 +34,7 @@ mod uninstall;
     author,
     name = "goh",
     version,
+    allow_external_subcommands = true,
     help_template = "\
 {before-help}{name} {version}
 {author-with-newline}{about}
@@ -111,6 +116,8 @@ EXIT CODE
         after_long_help = commit::AFTER_LONG_HELP
     )]
     Commit(CommitArgs),
+    #[command(external_subcommand)]
+    External(Vec<OsString>),
 }
 
 pub(crate) fn run(cli: Cli, app: &AppPaths) -> Result<(), AppError> {
@@ -131,6 +138,7 @@ pub(crate) fn run(cli: Cli, app: &AppPaths) -> Result<(), AppError> {
         Commands::Run(args) => command_run(&args, app),
         Commands::Auto(args) => command_auto(&args),
         Commands::Commit(args) => command_commit(&args),
+        Commands::External(args) => command_alias(&args, app),
     }
 }
 
