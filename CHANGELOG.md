@@ -2,6 +2,12 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## [v0.12.0](https://github.com/Ku6epXBOCTuK/git-overhooks/compare/05c5db8c1c7ac0df53a15eb1fe2460a43a788628..v0.12.0) - 2026-12-26
+#### Features
+- add configurable aliases - ([05c5db8](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/05c5db8c1c7ac0df53a15eb1fe2460a43a788628)) - Ku6epXBOCTuK
+
+- - -
+
 ## [v0.11.0](https://github.com/Ku6epXBOCTuK/git-overhooks/compare/baa102ed9acef205f1f5ed0c7ba3a7f8bf111389..v0.11.0) - 2026-12-20
 #### Features
 - (**blank**) add syntax-aware blank line formatter - ([baa102e](https://github.com/Ku6epXBOCTuK/git-overhooks/commit/baa102ed9acef205f1f5ed0c7ba3a7f8bf111389)) - Ku6epXBOCTuK
